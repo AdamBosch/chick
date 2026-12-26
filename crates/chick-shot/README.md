@@ -44,7 +44,7 @@ chick-shot --window "$(chick-shot --list-windows | chick-launch --dmenu --only-m
 - It ends with 0 if it worked, 1 if the selection was cancelled, and 2 after an error. After a cancelled selection nothing is written, and `chick-clip` is not started.
 
 ## Decisions
-- `src/capture.rs`, with `picture.rs` and `region.rs`, knows nothing of the command line, the overlay or `chick-ui`. Programs must not depend on each other's crates, so when `chick-portal` needs it, move these three files to a shared crate. They were not moved now, because only one program uses them.
+- The code that captures is in `chick_ui::capture`, because `chick-portal` needs it too. It knows nothing of the command line or the overlay.
 - Capturing has its own Wayland connection, and is finished before the overlay connects. `--select` cuts the region out of those pictures and does not capture again.
 - `--print-region` captures nothing. It shows the live screen, shaded, and so also works without the capture protocols. It returns only after the compositor has removed the overlay, so that a script can capture straight away.
 - A region has the highest scale of the outputs it touches. Pixels of those outputs are copied exactly, and the others are enlarged. Places without an output are transparent.

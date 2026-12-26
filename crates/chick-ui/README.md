@@ -16,11 +16,13 @@ The common base for everything that draws on screen: bar, wallpaper, lock, launc
 
 Keep it a thin toolkit. Do not build a general widget framework: add a widget only when a second program needs it.
 
+The capture code is here too, behind a feature, because `chick-shot` and `chick-portal` share it.
+
 ## Suggested crates
 `smithay-client-toolkit`, `calloop`, `tiny-skia`, `cosmic-text`
 
 ## Protocols
-`wlr-layer-shell-unstable-v1`, `ext-session-lock-v1`, `wp-fractional-scale-v1`, `wp-viewporter`, `wp-cursor-shape-v1`
+`wlr-layer-shell-unstable-v1`, `ext-session-lock-v1`, `wp-fractional-scale-v1`, `wp-viewporter`, `wp-cursor-shape-v1`, and for `capture` also `ext-image-copy-capture-v1`, `ext-image-capture-source-v1` and `ext-foreign-toplevel-list-v1`
 
 ## Milestones
 1. ~~A solid-colour layer surface on every output, surviving hotplug~~ (done, `examples/solid.rs`)
@@ -46,6 +48,7 @@ cargo run -p chick-ui --example gallery
 - `ui.last_press()` and `ui.last_key_press()` have the seat and serial of the last click and key, for protocols such as `xdg-activation-v1`.
 - `markup` cleans text from other programs and reads its simple HTML-like markup into spans.
 - `icon` finds and decodes icons by name (icon themes) or path. Turn on the feature `icons` for it. It reads files, so use it on a thread. `Loader::named_in` also looks in a directory that a program brings along.
+- `capture` takes pictures of outputs and windows, and puts them together. Turn on the feature `capture` for it. It has its own Wayland connection and waits for the compositor, so use it before `run` or on a thread.
 - Import `calloop`, `client` and `protocols` from `chick_ui`, so that the versions match.
 - `KeyboardEvent` has no `Debug`, to keep passwords out of logs. The toolkit clears its own copy of the text. Programs that take passwords must clear `Key::text` themselves.
 - `click_through` is fixed when the surface is created. Of the other options, only the size can change later (`ui.resize`). Add more when a program needs them.

@@ -134,7 +134,7 @@ Not there yet:
 
 - `autostart` only runs with `--session`, so that trying the compositor in a window does not start everything twice.
 - `--session` runs `dbus-update-activation-environment` and `systemctl`, which every desktop with systemd has, instead of adding a D-Bus library. Without them it only warns. `chick-session.target` starts the user services that wait for a desktop, as mango does.
-- Until `chick-portal` exists, `xdg-desktop-portal-wlr` can share the screen, because it knows `ext-image-copy-capture`. `chick-portals.conf` says so. Not tried yet.
+- `chick-portal` shares the screen and takes screenshots for other programs. Its files, with the `chick-portals.conf` that names it, are in `crates/chick-portal/data`.
 - A window in a scratchpad is on no workspace while it is hidden (`State::scratchpads`). When shown, it is a normal floating window, on whatever workspace has the focus.
 - Rules only look at a window when it opens, so a title that changes later does nothing. Patterns only know `*`, which needs no library.
 
@@ -172,7 +172,7 @@ exec env PATH="$PWD/target/release:$PATH" CHICK_LOG=debug chick-wm kitty 2> ~/ch
 Try it from a terminal first, as above. Then install the programs, and the entry for the login screen:
 
 ```bash
-sudo install -Dm755 -t /usr/local/bin target/release/chick-{wm,paper,sunset,idle,lock,notify,launch,bar,clip,shot} target/release/chickctl
+sudo install -Dm755 -t /usr/local/bin target/release/chick-{wm,paper,sunset,idle,lock,notify,launch,bar,clip,shot,portal} target/release/chickctl
 ```
 ```bash
 sudo install -Dm644 -t /usr/local/share/wayland-sessions crates/chick-wm/session/chick.desktop
@@ -180,8 +180,20 @@ sudo install -Dm644 -t /usr/local/share/wayland-sessions crates/chick-wm/session
 ```bash
 sudo install -Dm644 -t /usr/local/lib/systemd/user crates/chick-wm/session/chick-session.target
 ```
+
+So that programs can share the screen, install the files of `chick-portal` as well:
+
 ```bash
-sudo install -Dm644 -t /usr/local/share/xdg-desktop-portal crates/chick-wm/session/chick-portals.conf
+sudo install -Dm644 -t /usr/local/share/xdg-desktop-portal crates/chick-portal/data/chick-portals.conf
+```
+```bash
+sudo install -Dm644 -t /usr/local/share/xdg-desktop-portal/portals crates/chick-portal/data/chick.portal
+```
+```bash
+sudo install -Dm644 -t /usr/local/share/dbus-1/services crates/chick-portal/data/org.freedesktop.impl.portal.desktop.chick.service
+```
+```bash
+sudo install -Dm644 -t /usr/local/lib/systemd/user crates/chick-portal/data/chick-portal.service
 ```
 
 "chick" is then in the list of sessions, next to Mango. Its messages go to `~/.local/share/sddm/wayland-session.log`. The first line has to be repeated after changing a program. To undo it, delete those files.

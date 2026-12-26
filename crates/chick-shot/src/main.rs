@@ -1,10 +1,6 @@
 //! Screenshots and region selection. Replaces: grim, slurp.
 
-mod capture;
-mod compose;
 mod lock;
-mod picture;
-mod region;
 mod select;
 
 use std::error::Error;
@@ -15,11 +11,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use chick_common::logging;
 use chick_common::theme::Theme;
-
-use crate::capture::{Capturer, Output, Source, Window};
-use crate::compose::{Shot, compose};
-use crate::picture::Picture;
-use crate::region::Region;
+use chick_ui::capture::{Capturer, Output, Picture, Region, Shot, Source, Window, compose};
 
 const USAGE: &str = "\
 Takes a picture of the screen, as PNG.

@@ -4,15 +4,13 @@ use std::io;
 use std::thread::JoinHandle;
 
 use chick_common::theme::{Color, Theme};
+use chick_ui::capture::{Region, Shot};
 use chick_ui::client::{Connection, Proxy};
 use chick_ui::{
     App, BTN_LEFT, BTN_RIGHT, Canvas, CursorIcon, Fonts, Image, KeyboardEvent,
     KeyboardInteractivity, Keysym, Layer, LayerOptions, Output, PointerEvent, PointerKind, Rect,
     SurfaceId, TextStyle, Ui,
 };
-
-use crate::compose::Shot;
-use crate::region::Region;
 
 /// Movement of the mouse, in logical pixels, that still counts as a click.
 const CLICK: f64 = 3.0;

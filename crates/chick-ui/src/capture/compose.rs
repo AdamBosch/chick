@@ -1,7 +1,7 @@
 //! Puts the pictures of outputs together, at the scales they have.
 
-use crate::picture::Picture;
-use crate::region::Region;
+use super::picture::Picture;
+use super::region::Region;
 
 /// What an output showed.
 pub struct Shot {

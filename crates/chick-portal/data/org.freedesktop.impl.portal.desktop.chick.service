@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.chick
+Exec=/usr/local/bin/chick-portal
+SystemdService=chick-portal.service

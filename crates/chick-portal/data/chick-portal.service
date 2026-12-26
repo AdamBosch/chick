@@ -1,0 +1,10 @@
+[Unit]
+Description=Screen sharing and screenshots for programs (chick)
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.impl.portal.desktop.chick
+ExecStart=/usr/local/bin/chick-portal

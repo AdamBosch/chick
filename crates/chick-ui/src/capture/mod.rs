@@ -1,8 +1,12 @@
 //! Asks the compositor for pictures of outputs and windows, through
 //! `ext-image-copy-capture-v1`.
 //!
-//! Knows nothing of the command line or the overlay, because `chick-portal` is
-//! to use it too. It has its own connection, and waits for answers.
+//! This has its own connection, needs no [`App`](crate::App), and waits for
+//! answers.
+
+mod compose;
+mod picture;
+mod region;
 
 use std::io;
 use std::os::fd::AsFd;
@@ -41,8 +45,10 @@ use smithay_client_toolkit::shm::raw::RawPool;
 use smithay_client_toolkit::shm::{CreatePoolError, Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 
-use crate::picture::{Picture, ReadPixel, choose_format, reader};
-use crate::region::Region;
+pub use compose::{Shot, compose};
+pub use picture::Picture;
+use picture::{ReadPixel, choose_format, reader};
+pub use region::Region;
 
 /// How long the compositor may take. An output that is off, for example, may
 /// never have a frame.
@@ -361,7 +367,7 @@ impl Capturer {
 }
 
 /// Where an output is. `None` if it shows nothing.
-fn area(info: &OutputInfo) -> Option<Region> {
+pub fn area(info: &OutputInfo) -> Option<Region> {
     let (x, y) = info.logical_position.unwrap_or(info.location);
     let (width, height) = info.logical_size.or_else(|| {
         // Without `xdg-output` only whole scales are known.

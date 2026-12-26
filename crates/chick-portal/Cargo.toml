@@ -10,3 +10,18 @@ workspace = true
 
 [dependencies]
 chick-common.workspace = true
+chick-ui = { workspace = true, features = ["capture"] }
+futures-core.workspace = true
+gbm.workspace = true
+pipewire.workspace = true
+rustix.workspace = true
+smithay-client-toolkit.workspace = true
+tracing.workspace = true
+zbus = { workspace = true, features = ["service"] }
+
+[dev-dependencies]
+image.workspace = true
+serde.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true
+wayland-server.workspace = true

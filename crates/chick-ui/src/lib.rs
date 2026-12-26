@@ -102,6 +102,8 @@
 
 mod app;
 mod canvas;
+#[cfg(feature = "capture")]
+pub mod capture;
 mod handlers;
 #[cfg(feature = "icons")]
 pub mod icon;
