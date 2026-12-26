@@ -1,15 +1,17 @@
 //! What to draw.
 
+use std::time::Duration;
+
 use chick_common::theme::{Color, Colors};
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
-use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::surface::{
     WaylandSurfaceRenderElement, render_elements_from_surface_tree,
 };
-use smithay::backend::renderer::element::utils::CropRenderElement;
+use smithay::backend::renderer::element::texture::TextureRenderElement;
+use smithay::backend::renderer::element::utils::{CropRenderElement, RescaleRenderElement};
 use smithay::backend::renderer::element::{Element as _, Kind};
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::desktop::{PopupManager, Window};
 use smithay::input::pointer::{CursorImageStatus, CursorImageSurfaceData};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -20,18 +22,25 @@ use smithay::wayland::shell::wlr_layer::Layer as Level;
 
 use crate::cursor::CursorPicture;
 use crate::layout::Rect;
+use crate::motion::{Closing, Look};
 use crate::protocols::layer_shell::{Layer, visible_on};
 use crate::protocols::session_lock::Lock;
-use crate::screen::{Placed, Screen, windows_on};
+use crate::screen::{Placed, Screen, looks_on};
+use crate::shapes::{Border, BorderElement, Rounded, Shaders, Shape};
 use crate::xwayland::menu_rect;
 
 type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
+type Resized<E> = RescaleRenderElement<CropRenderElement<E>>;
 
 smithay::backend::renderer::element::render_elements! {
     pub Element<=GlesRenderer>;
     Surface = Surface,
     Cropped = CropRenderElement<Surface>,
-    Border = CropRenderElement<SolidColorRenderElement>,
+    Resized = Resized<Surface>,
+    Rounded = Rounded<Resized<Surface>>,
+    Closing = Resized<TextureRenderElement<GlesTexture>>,
+    RoundedClosing = Rounded<Resized<TextureRenderElement<GlesTexture>>>,
+    Border = CropRenderElement<BorderElement>,
     Picture = MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
@@ -73,6 +82,8 @@ pub struct Scene<'a> {
     /// show it in another way.
     pub named_cursor: Option<&'a CursorPicture>,
     pub pointer: Point<f64, Logical>,
+    /// The moment to show, for what moves.
+    pub now: Duration,
     /// The part of the picture that belongs to this output.
     pub region: Rectangle<i32, Physical>,
 }
@@ -87,7 +98,9 @@ impl Scene<'_> {
     pub fn elements(&self, renderer: &mut GlesRenderer) -> Vec<Element> {
         let fullscreen = self.screen.has_fullscreen();
         let layers = |level| visible_on(self.layers, &self.screen.output, level, fullscreen);
-        let windows = || windows_on(self.screens, self.screen);
+        let windows = || looks_on(self.screens, self.screen, self.now);
+        let shaders = Shaders::get(renderer);
+        let shaders = shaders.as_ref();
 
         let mut elements = self.cursor_elements(renderer);
         if let Some(lock) = self.lock {
@@ -129,16 +142,20 @@ impl Scene<'_> {
             }
         }
         // A menu can be larger than its window, and is on top of all of them.
-        for placed in windows() {
+        for (placed, look) in windows() {
             if let Some(surface) = placed.window.wl_surface() {
-                self.popup_elements(&surface, placed.content(), renderer, &mut elements);
+                let content = placed.content_in(look.rect);
+                self.popup_elements(&surface, content, renderer, &mut elements);
             }
         }
         for layer in layers(Level::Top) {
             self.layer_elements(layer, renderer, &mut elements);
         }
-        for placed in windows() {
-            self.window_elements(placed, renderer, &mut elements);
+        for closing in &self.screen.closing {
+            self.closing_elements(closing, shaders, &mut elements);
+        }
+        for (placed, look) in windows() {
+            self.window_elements(placed, look, shaders, renderer, &mut elements);
         }
         let below = || layers(Level::Bottom).chain(layers(Level::Background));
         for layer in below() {
@@ -271,46 +288,156 @@ impl Scene<'_> {
     fn window_elements(
         &self,
         placed: &Placed,
+        look: Look,
+        shaders: Option<&Shaders>,
         renderer: &mut GlesRenderer,
         elements: &mut Vec<Element>,
     ) {
         let Some(surface) = placed.window.wl_surface() else {
             return;
         };
-        let content = placed.content();
-        // A window can be larger than it was told to be.
-        if let Some(crop) = self.locate_rect(content).intersection(self.region) {
-            self.surface_elements(
-                &surface,
-                self.locate(placed.origin()),
-                Kind::Unspecified,
-                crop,
-                renderer,
-                elements,
-            );
+        let frame = self.frame(look, &placed.border, placed.content_in(look.rect));
+        let origin = self.locate(placed.origin_in(look.rect));
+        let scale = self.scale();
+        let surfaces: Vec<Surface> = render_elements_from_surface_tree(
+            renderer,
+            &surface,
+            origin,
+            scale,
+            look.alpha,
+            Kind::Unspecified,
+        );
+        for surface in surfaces {
+            let geometry = surface.geometry(scale);
+            // A window can be larger than it was told to be.
+            if look.zoom == 1.0 && frame.crop.contains_rect(geometry) && !frame.shape.cuts(geometry)
+            {
+                // The screen may be able to show it directly.
+                elements.push(surface.into());
+                continue;
+            }
+            let Some(part) = frame.fit(surface, scale) else {
+                continue;
+            };
+            elements.push(match shaders {
+                Some(shaders) if frame.shape.cuts(part.geometry(scale)) => {
+                    Rounded::new(part, frame.shape, shaders).into()
+                }
+                _ => part.into(),
+            });
         }
+        self.border_element(&placed.border, look, shaders, elements);
+    }
 
-        if placed.border_width == 0 {
+    fn closing_elements(
+        &self,
+        closing: &Closing,
+        shaders: Option<&Shaders>,
+        elements: &mut Vec<Element>,
+    ) {
+        let look = closing.look(self.now);
+        let width = closing.border.width;
+        let content = look.rect.shrink(width, width);
+        let frame = self.frame(look, &closing.border, content);
+        let origin = Point::from((content.x, content.y)) - closing.geometry.loc;
+        let scale = self.scale();
+        for (id, part) in &closing.parts {
+            let place = self.locate(origin + part.offset);
+            let texture = TextureRenderElement::from_static_texture(
+                id.clone(),
+                part.context.clone(),
+                place.to_f64(),
+                part.texture.clone(),
+                part.scale,
+                part.transform,
+                Some(look.alpha),
+                Some(part.src),
+                Some(part.size),
+                None,
+                Kind::Unspecified,
+            );
+            let Some(texture) = frame.fit(texture, scale) else {
+                continue;
+            };
+            elements.push(match shaders {
+                Some(shaders) if frame.shape.cuts(texture.geometry(scale)) => {
+                    Rounded::new(texture, frame.shape, shaders).into()
+                }
+                _ => texture.into(),
+            });
+        }
+        self.border_element(&closing.border, look, shaders, elements);
+    }
+
+    fn border_element(
+        &self,
+        border: &Border,
+        look: Look,
+        shaders: Option<&Shaders>,
+        elements: &mut Vec<Element>,
+    ) {
+        if border.width == 0 {
             return;
         }
-        let rect = placed.rect;
-        let corners = [
-            (rect.x, rect.y),
-            (rect.x, content.y + content.h),
-            (rect.x, content.y),
-            (content.x + content.w, content.y),
-        ];
+        let rect = self.locate_rect(look.rect);
+        let rect = zoomed(rect, middle(rect), look.zoom);
         let scale = self.scale();
-        for (buffer, corner) in placed.border.iter().zip(corners) {
-            let element = SolidColorRenderElement::from_buffer(
-                buffer,
-                self.locate(corner.into()),
-                scale,
-                1.0,
-                Kind::Unspecified,
-            );
-            let part = CropRenderElement::from_element(element, scale, self.region);
-            elements.extend(part.map(Element::from));
+        let element = border.element(rect, scale.x * look.zoom, look.alpha, shaders);
+        let part = element.and_then(|e| CropRenderElement::from_element(e, scale, self.region));
+        elements.extend(part.map(Element::from));
+    }
+
+    /// What the parts of a window have to fit in.
+    fn frame(&self, look: Look, border: &Border, content: Rect) -> Frame {
+        let origin = middle(self.locate_rect(look.rect));
+        let content = self.locate_rect(content);
+        Frame {
+            crop: content.intersection(self.region).unwrap_or_default(),
+            origin,
+            zoom: look.zoom,
+            shape: Shape {
+                rect: zoomed(content, origin, look.zoom),
+                radius: f64::from(border.inner_radius()) * self.scale().x * look.zoom,
+            },
         }
     }
+}
+
+struct Frame {
+    /// Before zooming.
+    crop: Rectangle<i32, Physical>,
+    /// The point that stays where it is.
+    origin: Point<i32, Physical>,
+    zoom: f64,
+    shape: Shape,
+}
+
+impl Frame {
+    /// `None` if nothing is left of it.
+    fn fit<E: smithay::backend::renderer::element::Element>(
+        &self,
+        element: E,
+        scale: Scale<f64>,
+    ) -> Option<Resized<E>> {
+        let part = CropRenderElement::from_element(element, scale, self.crop)?;
+        Some(RescaleRenderElement::from_element(
+            part,
+            self.origin,
+            self.zoom,
+        ))
+    }
+}
+
+fn middle(rect: Rectangle<i32, Physical>) -> Point<i32, Physical> {
+    rect.loc + rect.size.downscale(2).to_point()
+}
+
+fn zoomed(
+    rect: Rectangle<i32, Physical>,
+    origin: Point<i32, Physical>,
+    zoom: f64,
+) -> Rectangle<i32, Physical> {
+    let loc = (rect.loc - origin).to_f64().upscale(zoom).to_i32_round();
+    let size = rect.size.to_f64().upscale(zoom).to_i32_round();
+    Rectangle::new(loc + origin, size)
 }

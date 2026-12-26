@@ -144,6 +144,7 @@ impl State {
             }
             WinitEvent::Redraw => {
                 self.refresh_pointer();
+                self.drawn_at = self.now();
                 let result = self.draw_window();
                 if let Err(error) = &result {
                     tracing::error!("cannot draw: {error}");
@@ -153,6 +154,7 @@ impl State {
                     if result.is_ok() {
                         self.on_covered(&output);
                     }
+                    self.keep_moving(&output, matches!(result, Ok(true)));
                     match result {
                         // The window tells when it is time for the next frame.
                         Ok(true) => self.send_frames(&output),
@@ -191,6 +193,7 @@ impl State {
                 screen,
                 layers: &self.layers,
                 menus: &self.x11.menus,
+                now: self.drawn_at,
                 lock: self.lock.as_ref(),
                 cursor: &self.cursor,
                 // The window shows it.

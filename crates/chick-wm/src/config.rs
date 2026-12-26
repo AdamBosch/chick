@@ -22,6 +22,7 @@ pub struct Config {
     pub xwayland: bool,
     pub input: Input,
     pub layout: Layout,
+    pub animations: Animations,
     pub workspaces: Workspaces,
     /// By connector, such as `eDP-1`.
     pub outputs: HashMap<String, Output>,
@@ -119,6 +120,30 @@ pub struct Layout {
     pub peek: u16,
 }
 
+/// How long they take, in milliseconds. 0 turns one off.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Animations {
+    pub open: u16,
+    pub close: u16,
+    /// Windows that move or change their size.
+    #[serde(rename = "move")]
+    pub slide: u16,
+    /// Going to another workspace.
+    pub workspace: u16,
+}
+
+impl Default for Animations {
+    fn default() -> Self {
+        Self {
+            open: 150,
+            close: 100,
+            slide: 150,
+            workspace: 200,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Workspaces {
@@ -171,6 +196,7 @@ impl Default for Config {
             xwayland: true,
             input: Input::default(),
             layout: Layout::default(),
+            animations: Animations::default(),
             workspaces: Workspaces::default(),
             outputs: HashMap::new(),
             binds: HashMap::new(),

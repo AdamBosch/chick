@@ -135,6 +135,7 @@ impl State {
     }
 
     fn hide(&mut self, window: &Window) {
+        self.close_slowly(window);
         // A tile gets a size of its own once it floats.
         let is_it = |placed: &&Placed| placed.window == *window && placed.mode == Mode::Floating;
         let size = self.placed().find(is_it).map(|p| (p.rect.w, p.rect.h));
@@ -148,7 +149,8 @@ impl State {
         let area = self.area();
         let size = size.unwrap_or_else(|| large(area));
         let workspace = self.workspaces.active_mut();
-        workspace.insert_floating_as(window, size, area);
+        workspace.insert_floating_as(window.clone(), size, area);
+        self.opening.push(window);
     }
 }
 

@@ -8,10 +8,9 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chick_common::theme::Theme;
-use smithay::backend::renderer::element::solid::SolidColorBuffer;
 use smithay::desktop::space::SpaceElement;
 use smithay::desktop::utils::under_from_surface_tree;
 use smithay::desktop::{PopupManager, Window, WindowSurfaceType};
@@ -43,6 +42,7 @@ use crate::ipc::Ipc;
 use crate::layout::{
     Direction, Full, LayoutKind, Mode as WindowMode, Options, Place, Rect, Workspaces, confine,
 };
+use crate::motion::{Motion, Switch, Timeline};
 use crate::protocols::layer_shell::{Layer, visible_on};
 use crate::protocols::session_lock::Lock;
 use crate::protocols::windows::names;
@@ -105,6 +105,10 @@ pub struct State {
     pub lock: Option<Lock>,
     /// The outputs in use. There can be none for a while.
     pub screens: Vec<Screen>,
+    /// When the last picture was made, counted like [`State::now`].
+    pub drawn_at: Duration,
+    /// Windows that appear the next time they are placed.
+    pub opening: Vec<Window>,
 
     pub seat_state: SeatState<State>,
     pub seat: Seat<State>,
@@ -173,6 +177,8 @@ impl State {
             clicked_layer: None,
             lock: None,
             screens: Vec::new(),
+            drawn_at: Duration::ZERO,
+            opening: Vec::new(),
             pointer_output: None,
             seat_state,
             seat,
@@ -400,6 +406,13 @@ impl State {
         i32::try_from(self.theme.border.width).unwrap_or(0).min(100)
     }
 
+    /// Of the outer edge of the border.
+    fn border_radius(&self) -> i32 {
+        i32::try_from(self.theme.border.radius)
+            .unwrap_or(0)
+            .min(200)
+    }
+
     /// Finds a window, mapped or not, by its main surface.
     pub fn window_of(&self, surface: &WlSurface) -> Option<Window> {
         let hidden = self.scratchpads.hidden();
@@ -436,20 +449,43 @@ impl State {
             }
         }
 
-        let mut old: Vec<Placed> = Vec::new();
-        for screen in &mut self.screens {
-            old.append(&mut screen.placed);
+        let now = self.now();
+        let mut old: Vec<(usize, Placed)> = Vec::new();
+        for (index, screen) in self.screens.iter_mut().enumerate() {
+            old.extend(screen.placed.drain(..).map(|placed| (index, placed)));
+            // Whether it goes to another workspace.
+            let before = screen.workspace;
+            screen.workspace = self.workspaces.index_on(&screen.output.name());
+            if let (Some(before), Some(after)) = (before, screen.workspace)
+                && before != after
+            {
+                let time = Timeline::new(now, self.config.animations.workspace);
+                screen.switch = time.map(|time| Switch {
+                    time,
+                    forward: after > before,
+                    leaving: Vec::new(),
+                });
+            }
         }
         for index in 0..self.screens.len() {
             let placed = self.arrange_screen(index, &mut old);
             self.screens[index].placed = placed;
         }
-        for Placed { window, .. } in old {
+        self.opening.clear();
+        for (index, placed) in old {
+            let window = placed.window.clone();
             if window.alive() {
                 for screen in &self.screens {
                     window.output_leave(&screen.output);
                 }
                 self.deactivate(&window);
+            }
+            // Only those that arrived now, and not ones that closed meanwhile.
+            if let Some(switch) = &mut self.screens[index].switch
+                && switch.time.begins_at(now)
+                && placed.visible
+            {
+                switch.leaving.push(placed);
             }
         }
 
@@ -482,7 +518,7 @@ impl State {
     }
 
     /// Places the windows of one output. Takes the ones it had before from `old`.
-    fn arrange_screen(&mut self, index: usize, old: &mut Vec<Placed>) -> Vec<Placed> {
+    fn arrange_screen(&mut self, index: usize, old: &mut Vec<(usize, Placed)>) -> Vec<Placed> {
         let Screen {
             output, rect, area, ..
         } = &self.screens[index];
@@ -504,13 +540,8 @@ impl State {
                 place.wanted = Some((screen.w, screen.h));
             }
             let Place { rect, mode, .. } = place;
-            // Reusing the borders tells the renderer which ones changed.
-            let known = old.iter().position(|placed| placed.window == place.window);
-            let border = known.map(|index| old.swap_remove(index).border);
-            let border_width = match mode {
-                WindowMode::Full(Full::Fullscreen) => 0,
-                _ => self.border_width(),
-            };
+            let known = old.iter().position(|(_, p)| p.window == place.window);
+            let known = known.map(|index| old.remove(index));
             let is_focused = focused.as_ref() == Some(&place.window);
             let loose = mode == WindowMode::Floating || lifted.as_ref() == Some(&place.window);
             let is_on = |other: &Screen| {
@@ -529,9 +560,24 @@ impl State {
                     place.window.output_leave(&other.output);
                 }
             }
+            let motion = self.motion(&place.window, rect, index, known.as_ref());
+            // Reusing it tells the renderer whether it changed.
+            let known = known.map(|(_, known)| (known.border, known.seen));
+            let (mut border, seen) = known.unwrap_or_default();
+            let colors = &self.theme.colors;
+            let color = match is_focused {
+                true => colors.accent,
+                false => colors.border,
+            };
+            let (width, radius) = match mode {
+                WindowMode::Full(Full::Fullscreen) => (0, 0),
+                _ => (self.border_width(), self.border_radius()),
+            };
+            border.update(width, radius, crate::render::color(color));
             all.push(Placed {
-                border: self.borders(border.unwrap_or_default(), rect, border_width, is_focused),
-                border_width,
+                border,
+                motion,
+                seen,
                 window: place.window,
                 rect,
                 mode,
@@ -555,26 +601,34 @@ impl State {
         Some(drag.window.clone())
     }
 
-    fn borders(
+    /// How a window gets to its new place on a screen.
+    fn motion(
         &self,
-        mut border: [SolidColorBuffer; 4],
+        window: &Window,
         rect: Rect,
-        width: i32,
-        focused: bool,
-    ) -> [SolidColorBuffer; 4] {
-        let colors = &self.theme.colors;
-        let color = crate::render::color(if focused {
-            colors.accent
-        } else {
-            colors.border
-        });
-        let side = (width, (rect.h - 2 * width).max(0));
-        let [top, bottom, left, right] = &mut border;
-        top.update((rect.w, width), color);
-        bottom.update((rect.w, width), color);
-        left.update(side, color);
-        right.update(side, color);
-        border
+        index: usize,
+        known: Option<&(usize, Placed)>,
+    ) -> Motion {
+        let (now, times) = (self.now(), &self.config.animations);
+        let Some((before, known)) = known else {
+            let open = self.opening.contains(window);
+            return Motion {
+                open: open.then(|| Timeline::new(now, times.open)).flatten(),
+                slide: None,
+            };
+        };
+        if known.rect == rect {
+            return known.motion;
+        }
+        // The mouse has to feel direct. What cannot be seen need not move, and a
+        // window that changes the output would cross the ones between.
+        let slides = self.drag.is_none() && known.visible && *before == index;
+        let time = Timeline::new(now, times.slide).filter(|_| slides);
+        let from = known.motion.look(known.rect, now).rect;
+        Motion {
+            slide: time.map(|time| (from, time)),
+            ..known.motion
+        }
     }
 
     /// Tells a window how to look. Sends nothing if it knows already.
@@ -732,6 +786,7 @@ impl State {
             let loose = Cell::new(xwayland::floats(surface));
             window.user_data().insert_if_missing(|| Loose(loose));
         }
+        self.opening.push(window.clone());
         self.unmapped.retain(|other| *other != window);
         self.clicked_layer = None;
         let (wishes, scratchpad) = self.wishes(&window);
@@ -854,6 +909,7 @@ impl State {
 
     /// Takes a window off its workspace. It is gone, or may come back.
     pub fn unmap(&mut self, window: &Window) {
+        self.close_slowly(window);
         if self.hovered.as_ref() == Some(window) {
             self.hovered = None;
         }

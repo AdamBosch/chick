@@ -495,7 +495,10 @@ impl State {
             }
             head.dirty = false;
             let output = head.output.clone();
-            match self.draw(index) {
+            self.drawn_at = self.now();
+            let result = self.draw(index);
+            self.keep_moving(&output, matches!(result, Ok(true)));
+            match result {
                 Ok(true) => self.send_frames(&output),
                 Ok(false) => self.send_frames_soon(&output),
                 Err(error) => {
@@ -539,6 +542,7 @@ impl State {
             screen,
             layers: &self.layers,
             menus: &self.x11.menus,
+            now: self.drawn_at,
             lock: self.lock.as_ref(),
             cursor: &self.cursor,
             named_cursor,

@@ -5,7 +5,6 @@
 
 use std::time::Duration;
 
-use smithay::backend::renderer::element::solid::SolidColorBuffer;
 use smithay::desktop::Window;
 use smithay::desktop::space::SpaceElement;
 use smithay::desktop::utils::send_frames_surface_tree;
@@ -14,11 +13,13 @@ use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::backend::GlobalId;
-use smithay::utils::{Logical, Point};
+use smithay::utils::{IsAlive, Logical, Point};
 
 use chick_ipc::{OutputTarget, Step, Toward};
 
 use crate::layout::{Full, Mode, Rect, arrange_screens, neighbour};
+use crate::motion::{Closing, Look, Motion, Seen, Switch};
+use crate::shapes::Border;
 use crate::state::{State, direction};
 use crate::xwayland::menu_rect;
 
@@ -34,6 +35,12 @@ pub struct Screen {
     pub area: Rect,
     /// The windows of its workspace, from front to back.
     pub placed: Vec<Placed>,
+    /// The workspace that it shows.
+    pub workspace: Option<usize>,
+    /// Set while it goes to another one.
+    pub switch: Option<Switch>,
+    /// Windows that are gone, but still fade out.
+    pub closing: Vec<Closing>,
     /// Set while clients wait to draw again.
     pub frame_timer: Option<RegistrationToken>,
 }
@@ -48,15 +55,21 @@ pub struct Placed {
     pub visible: bool,
     /// Whether it can reach into other outputs.
     pub loose: bool,
-    pub border_width: i32,
-    /// Top, bottom, left, right.
-    pub border: [SolidColorBuffer; 4],
+    pub border: Border,
+    pub motion: Motion,
+    /// `None` until it was drawn.
+    pub seen: Option<Seen>,
 }
 
 impl Placed {
     /// Where the content of the window goes.
     pub fn content(&self) -> Rect {
-        let content = self.rect.shrink(self.border_width, self.border_width);
+        self.content_in(self.rect)
+    }
+
+    /// The same if the window was here, because it is still moving.
+    pub fn content_in(&self, rect: Rect) -> Rect {
+        let content = rect.shrink(self.border.width, self.border.width);
         if self.mode == Mode::Full(Full::Fullscreen) {
             // It can refuse to be that large.
             let size = self.window.geometry().size;
@@ -67,8 +80,16 @@ impl Placed {
 
     /// Where its main surface starts, which can have a shadow around the content.
     pub fn origin(&self) -> Point<i32, Logical> {
-        let content = self.content();
+        self.origin_in(self.rect)
+    }
+
+    pub fn origin_in(&self, rect: Rect) -> Point<i32, Logical> {
+        let content = self.content_in(rect);
         Point::from((content.x, content.y)) - self.window.geometry().loc
+    }
+
+    fn can_be_seen(&self) -> bool {
+        self.visible || self.motion.slide.is_some()
     }
 }
 
@@ -100,7 +121,26 @@ pub fn windows_on<'a>(
         .filter(|other| other.output != screen.output)
         .flat_map(|other| &other.placed)
         .filter(|placed| placed.loose && screen.rect.overlaps(placed.rect));
-    others.chain(&screen.placed).filter(|placed| placed.visible)
+    others.chain(&screen.placed).filter(|p| p.can_be_seen())
+}
+
+/// The same, and how each one looks. Also the ones of a workspace that is leaving.
+pub fn looks_on<'a>(
+    screens: &'a [Screen],
+    screen: &'a Screen,
+    now: Duration,
+) -> impl Iterator<Item = (&'a Placed, Look)> {
+    let offsets = screen.switch.as_ref();
+    let (new, old) = offsets.map_or((0, 0), |switch| switch.offsets(screen.rect.w, now));
+    let leaving = screen.switch.iter().flat_map(|switch| &switch.leaving);
+    let leaving = leaving.filter(|placed| placed.window.alive());
+    let all = windows_on(screens, screen).map(move |placed| (placed, new));
+    all.chain(leaving.map(move |placed| (placed, old)))
+        .map(move |(placed, offset)| {
+            let mut look = placed.motion.look(placed.rect, now);
+            look.rect.x += offset;
+            (placed, look)
+        })
 }
 
 fn logical_size(output: &Output) -> (i32, i32) {
@@ -170,6 +210,9 @@ impl State {
             rect: Rect::default(),
             area: Rect::default(),
             placed: Vec::new(),
+            workspace: None,
+            switch: None,
+            closing: Vec::new(),
             frame_timer: None,
         });
         self.place_screens();

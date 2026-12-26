@@ -15,7 +15,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 - `backend/`: `winit` (nested, for development), `tty` (real hardware: DRM, libinput and the session) and `devices` (settings of mice and touchpads)
 - `screen.rs`: outputs, what is on them, and adding and removing them. `cursor.rs`: cursor themes, for `tty`
 - `protocols/`: the handlers Smithay calls, `input/`: keyboard, pointer and bindings. `input/drag.rs` moves and resizes windows with the mouse
-- `render.rs`: what is drawn, from front to back
+- `render.rs`: what is drawn, from front to back. `shapes.rs` and `shaders/`: rounded corners. `motion.rs`: animations
 - `state.rs`: everything together. `State::run` does an action, and `State::arrange` puts windows in place after any change
 - `xwayland.rs`: X11 programs. `ipc.rs`: the server for `chickctl`. `reload.rs`, `rules.rs`, `scratchpad.rs`: what they say
 
@@ -36,7 +36,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 cargo run -p chick-wm -- kitty
 ```
 
-[example.toml](example.toml) has every setting with its default. Colours and the border width come from `theme.toml`.
+[example.toml](example.toml) has every setting with its default. Colours, and the width and radius of borders, come from `theme.toml`.
 
 Layouts, which `mod+n` goes through:
 - `tile`: a master on the left, the others on top of each other on the right
@@ -138,6 +138,12 @@ Not there yet:
 - The keyboard focus is a `Focus`, not only a surface, because the X server has to know which X11 window has it. An X11 program can only read the clipboard while one has the focus.
 - `X11Wm` stays until it says that the connection is gone, and is dropped later from an idle callback: Smithay still uses it right after `disconnected`.
 - GTK says that a window has a fixed size only after opening it. `State::float_late` handles that.
+
+- Animations only change the picture (`Placed::motion`, `Screen::switch`, `Screen::closing`). Input, clients and the layout already use the final place, so nothing waits for them.
+- `Placed::seen` holds the textures of the last picture, because a client that ends can destroy its surfaces before its window. It keeps no buffers, or clients would run out of them.
+- While something moves, each picture asks for the next one (`State::keep_moving`), so animations run at the speed of the output and stop by themselves. Dragging has none, so that it feels direct.
+- A window that grows is empty at its edge until it draws in its new size.
+- The rounded corners are cut in `shaders/rounded.frag`, by the position on the output. Parts of a window that touch no corner are drawn as usual, and a fullscreen window can still go to the screen directly.
 
 ## On real hardware
 It takes over the terminal if neither `WAYLAND_DISPLAY` nor `DISPLAY` is set. It needs logind or seatd.

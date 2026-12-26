@@ -1,5 +1,5 @@
 # ~/.config/chick/chick-wm.toml
-# Every key is optional. These are the defaults. Colours and the border width come from
+# Every key is optional. These are the defaults. Colours and the borders come from
 # theme.toml. After changing them, `mod+shift+r` or `reload` applies both.
 
 mod = "super"      # what `mod` means below: super, alt, ctrl or shift
@@ -37,6 +37,13 @@ master_ratio = 0.55  # tile, vertical-tile: how much the master gets
 new_is_master = true # tile, vertical-tile: otherwise new windows go after the focused one
 column_width = 0.8   # scroller: how much of the screen a window gets
 peek = 20            # scroller: pixels of the next window that stay visible
+
+# How long animations take, in milliseconds. 0 turns one off.
+[animations]
+open = 150
+close = 100
+move = 150      # also when a window changes its size
+workspace = 200 # going to another one
 
 [workspaces]
 count = 9

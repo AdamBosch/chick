@@ -6,12 +6,14 @@ mod cursor;
 mod input;
 mod ipc;
 mod layout;
+mod motion;
 mod protocols;
 mod reload;
 mod render;
 mod rules;
 mod scratchpad;
 mod screen;
+mod shapes;
 mod state;
 mod xwayland;
 
