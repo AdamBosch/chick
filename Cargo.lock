@@ -286,6 +286,12 @@ name = "chick-clip"
 version = "0.1.0"
 dependencies = [
  "chick-common",
+ "rustix 1.1.7",
+ "serde",
+ "smithay-client-toolkit 0.21.1",
+ "tracing",
+ "wayland-protocols",
+ "wayland-server",
 ]
 
 [[package]]
