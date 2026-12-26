@@ -10,7 +10,7 @@ use smithay::backend::renderer::element::surface::{
 use smithay::backend::renderer::element::utils::CropRenderElement;
 use smithay::backend::renderer::element::{Element as _, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::desktop::PopupManager;
+use smithay::desktop::{PopupManager, Window};
 use smithay::input::pointer::{CursorImageStatus, CursorImageSurfaceData};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale};
@@ -23,6 +23,7 @@ use crate::layout::Rect;
 use crate::protocols::layer_shell::{Layer, visible_on};
 use crate::protocols::session_lock::Lock;
 use crate::screen::{Placed, Screen, windows_on};
+use crate::xwayland::menu_rect;
 
 type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
 
@@ -63,6 +64,8 @@ pub struct Scene<'a> {
     pub screens: &'a [Screen],
     pub screen: &'a Screen,
     pub layers: &'a [Layer],
+    /// Of X11 programs.
+    pub menus: &'a [Window],
     /// Hides everything else.
     pub lock: Option<&'a Lock>,
     pub cursor: &'a CursorImageStatus,
@@ -109,6 +112,21 @@ impl Scene<'_> {
         }
         for layer in layers(Level::Top) {
             self.popup_elements(layer.wl_surface(), layer.rect, renderer, &mut elements);
+        }
+        for menu in self.menus {
+            let rect = menu_rect(menu);
+            if let Some(surface) = menu.wl_surface()
+                && self.screen.rect.overlaps(rect)
+            {
+                self.surface_elements(
+                    &surface,
+                    self.locate((rect.x, rect.y).into()),
+                    Kind::Unspecified,
+                    self.region,
+                    renderer,
+                    &mut elements,
+                );
+            }
         }
         // A menu can be larger than its window, and is on top of all of them.
         for placed in windows() {

@@ -36,6 +36,13 @@ impl Cursors {
         }
     }
 
+    /// The same without a scale, for others to draw.
+    pub fn image(&self, name: &str) -> Image {
+        let names = [name, "default", "left_ptr"].into_iter();
+        let image = names.filter_map(|name| load(&self.theme, name, self.size));
+        image.into_iter().next().unwrap_or_else(|| arrow(self.size))
+    }
+
     pub fn get(&mut self, icon: CursorIcon, scale: i32) -> &CursorPicture {
         let (theme, size) = (&self.theme, self.size);
         self.pictures.entry((icon, scale)).or_insert_with(|| {

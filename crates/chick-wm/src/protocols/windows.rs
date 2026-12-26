@@ -66,6 +66,9 @@ impl WindowList {
 
 /// The title and the program of a window.
 pub fn names(window: &Window) -> (String, String) {
+    if let Some(surface) = window.x11_surface() {
+        return (surface.title(), surface.class());
+    }
     let Some(toplevel) = window.toplevel() else {
         return Default::default();
     };

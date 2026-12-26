@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** in progress. Milestones 1 to 7 are done. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all, because a window has none.
+**Status:** in progress. Milestones 1 to 8 are done. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all, because a window has none.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
@@ -17,7 +17,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 - `protocols/`: the handlers Smithay calls, `input/`: keyboard, pointer and bindings. `input/drag.rs` moves and resizes windows with the mouse
 - `render.rs`: what is drawn, from front to back
 - `state.rs`: everything together. `State::run` does an action, and `State::arrange` puts windows in place after any change
-- Later: `ipc/`
+- `xwayland.rs`: X11 programs. `ipc.rs`: the server for `chickctl`. `reload.rs`, `rules.rs`, `scratchpad.rs`: what they say
 
 ## Milestones
 1. ~~Nested window that shows a terminal and takes keyboard and mouse input~~ (done)
@@ -27,7 +27,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 5. ~~Real hardware: DRM, libinput, session handling, multiple monitors and hotplug~~ (done)
 6. ~~Session lock, idle notify, gamma control, data control, image capture, ext-workspace: everything the other packages use~~ (done)
 7. ~~IPC server through `chick-ipc`, and live config reload~~ (done)
-8. XWayland
+8. ~~XWayland~~ (done)
 9. Looks: rounded corners, blur, animations
 10. Session entry for the login manager
 
@@ -75,7 +75,10 @@ Dialogs and windows with a fixed size float by themselves. `[[rules]]` in the co
 
 Scratchpads hold windows that are hidden until they are needed. The one without a name takes any window with `move-to-scratchpad`, and shows them one at a time. Those with a name belong to a program, which `toggle-scratchpad NAME` also starts.
 
+X11 programs work if Xwayland is installed. It starts together with the compositor, unless the config has `xwayland = false`. If it crashes, the X11 programs are gone, and `reload` starts it again.
+
 Not there yet:
+- X11 programs are blurry on an output with a scale above 1.
 - Touchpad gestures, touchscreens and tablets do nothing. Outputs cannot be rotated.
 - While the screen is locked, only `[locked_binds]` work, which can only run commands.
 - Pictures for other programs go through shared memory, not DMA-BUF. Pictures of windows leave out the pointer and menus, and a window on a hidden workspace does not draw anything new.
@@ -130,6 +133,11 @@ Not there yet:
 
 - A window in a scratchpad is on no workspace while it is hidden (`State::scratchpads`). When shown, it is a normal floating window, on whatever workspace has the focus.
 - Rules only look at a window when it opens, so a title that changes later does nothing. Patterns only know `*`, which needs no library.
+
+- X11 windows have the same coordinates as everything else, so menus land in the right place on every output. Menus and tooltips (override-redirect) are on no workspace. They are in `X11::menus`, above all windows, and place themselves.
+- The keyboard focus is a `Focus`, not only a surface, because the X server has to know which X11 window has it. An X11 program can only read the clipboard while one has the focus.
+- `X11Wm` stays until it says that the connection is gone, and is dropped later from an idle callback: Smithay still uses it right after `disconnected`.
+- GTK says that a window has a fixed size only after opening it. `State::float_late` handles that.
 
 ## On real hardware
 It takes over the terminal if neither `WAYLAND_DISPLAY` nor `DISPLAY` is set. It needs logind or seatd.

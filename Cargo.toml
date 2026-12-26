@@ -44,7 +44,7 @@ serde_path_to_error = "0.1.20"
 signal-hook = { version = "0.4.6", default-features = false }
 # The compositor library under `chick-wm`. Only the features in use: the default ones also
 # build X11, Vulkan and pixman support.
-smithay = { version = "0.7.1", default-features = false, features = ["backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "backend_winit", "desktop", "wayland_frontend"] }
+smithay = { version = "0.7.1", default-features = false, features = ["backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "backend_winit", "desktop", "wayland_frontend", "xwayland"] }
 # Also re-exports `calloop`, `wayland-client` and the protocols, in matching versions.
 smithay-client-toolkit = "0.21.1"
 thiserror = "2.0.24"

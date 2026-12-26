@@ -9,6 +9,8 @@ pub mod windows;
 mod workspaces;
 mod xdg_shell;
 
+use std::os::fd::OwnedFd;
+
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::input::keyboard::LedState;
@@ -34,7 +36,7 @@ use smithay::wayland::foreign_toplevel_list::ForeignToplevelListState;
 use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
 use smithay::wayland::idle_notify::IdleNotifierState;
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
-use smithay::wayland::selection::SelectionHandler;
+use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
     set_data_device_focus,
@@ -43,6 +45,7 @@ use smithay::wayland::selection::ext_data_control::{DataControlHandler, DataCont
 use smithay::wayland::selection::primary_selection::{
     PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
 };
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::session_lock::SessionLockManagerState;
 use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
 use smithay::wayland::shell::xdg::XdgShellState;
@@ -50,8 +53,11 @@ use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::tablet_manager::TabletSeatHandler;
 use smithay::wayland::viewporter::ViewporterState;
+use smithay::wayland::xwayland_shell::XWaylandShellState;
+use smithay::xwayland::XWaylandClientData;
 
 use crate::backend::Backend;
+use crate::input::focus::Focus;
 use crate::state::State;
 use capture::CaptureState;
 use gamma::GammaState;
@@ -65,6 +71,7 @@ pub struct Protocols {
     dmabuf: DmabufState,
     xdg_shell: XdgShellState,
     layer_shell: WlrLayerShellState,
+    pub xwayland_shell: XWaylandShellState,
     data_device: DataDeviceState,
     primary_selection: PrimarySelectionState,
     data_control: DataControlState,
@@ -101,6 +108,8 @@ impl Protocols {
                 [WmCapabilities::Fullscreen],
             ),
             layer_shell: WlrLayerShellState::new::<State>(display),
+            // Only Xwayland sees it.
+            xwayland_shell: XWaylandShellState::new::<State>(display),
             data_device: DataDeviceState::new::<State>(display),
             data_control: DataControlState::new::<State, _>(
                 display,
@@ -152,6 +161,9 @@ impl CompositorHandler for State {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        if let Some(state) = client.get_data::<XWaylandClientData>() {
+            return &state.compositor_state;
+        }
         let state = client.get_data::<ClientState>();
         // The trait leaves no other way. Clients have no influence on this.
         &state.expect("every client is added with this").compositor
@@ -207,7 +219,7 @@ impl DmabufHandler for State {
 }
 
 impl SeatHandler for State {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = Focus;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 
@@ -215,8 +227,9 @@ impl SeatHandler for State {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        let client = focused.and_then(Resource::client);
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&Focus>) {
+        let surface = focused.and_then(|focus| focus.wl_surface());
+        let client = surface.and_then(|surface| surface.client());
         set_data_device_focus(&self.display, seat, client.clone());
         set_primary_focus(&self.display, seat, client);
     }
@@ -241,6 +254,27 @@ impl OutputHandler for State {
 
 impl SelectionHandler for State {
     type SelectionUserData = ();
+
+    fn new_selection(
+        &mut self,
+        target: SelectionTarget,
+        source: Option<SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        self.offer_to_x11(target, source.map(|source| source.mime_types()));
+    }
+
+    fn send_selection(
+        &mut self,
+        target: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        _data: &(),
+    ) {
+        // Everything that Wayland programs copied is sent by themselves.
+        self.paste_from_x11(target, mime_type, fd);
+    }
 }
 
 impl DataDeviceHandler for State {

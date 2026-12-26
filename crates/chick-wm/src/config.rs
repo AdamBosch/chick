@@ -18,6 +18,8 @@ pub struct Config {
     /// The same, when running in a window. The compositor around it usually
     /// takes the bindings with `super`.
     pub nested_mod: Modifier,
+    /// Whether X11 programs work, if Xwayland is installed.
+    pub xwayland: bool,
     pub input: Input,
     pub layout: Layout,
     pub workspaces: Workspaces,
@@ -166,6 +168,7 @@ impl Default for Config {
         Self {
             modifier: Modifier::Super,
             nested_mod: Modifier::Alt,
+            xwayland: true,
             input: Input::default(),
             layout: Layout::default(),
             workspaces: Workspaces::default(),

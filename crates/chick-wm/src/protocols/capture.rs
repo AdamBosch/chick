@@ -345,6 +345,7 @@ impl State {
             screens: &self.screens,
             screen,
             layers: &self.layers,
+            menus: &self.x11.menus,
             lock: self.lock.as_ref(),
             cursor,
             named_cursor,

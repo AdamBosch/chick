@@ -103,6 +103,10 @@ impl State {
             self.reconfigure_outputs(&old);
         }
         self.place_screens();
+        // Turning it off would end programs, so that waits for the next start.
+        if self.config.xwayland && self.x11.display.is_none() {
+            self.start_xwayland();
+        }
         Ok(())
     }
 }

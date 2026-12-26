@@ -4,6 +4,7 @@
 
 mod = "super"      # what `mod` means below: super, alt, ctrl or shift
 nested_mod = "alt" # the same, when running in a window
+xwayland = true    # lets X11 programs work, if Xwayland is installed
 
 [input]
 keyboard_layout = ""  # such as "us,se"

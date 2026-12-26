@@ -30,7 +30,7 @@ impl State {
     /// Shows or hides a window, depending on whether it has a picture.
     pub(super) fn on_window_commit(&mut self, window: &Window) {
         let Some(toplevel) = window.toplevel() else {
-            return;
+            return self.on_x11_commit(window);
         };
         let has_buffer =
             with_renderer_surface_state(toplevel.wl_surface(), |state| state.buffer().is_some());
@@ -111,7 +111,7 @@ impl XdgShellHandler for State {
 
     fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial) {
         if let Some(window) = self.window_of(surface.wl_surface()) {
-            self.drag_requested(window, Request::Move, serial);
+            self.drag_requested(window, Request::Move, Some(serial));
         }
     }
 
@@ -130,7 +130,7 @@ impl XdgShellHandler for State {
             bottom: matches!(edge, Bottom | BottomLeft | BottomRight),
         };
         if let Some(window) = self.window_of(surface.wl_surface()) {
-            self.drag_requested(window, Request::Resize(Some(edges)), serial);
+            self.drag_requested(window, Request::Resize(Some(edges)), Some(serial));
         }
     }
 
@@ -205,7 +205,7 @@ impl XdgShellHandler for State {
         let Ok(root) = find_popup_root_surface(&kind) else {
             return;
         };
-        let mut grab = match self.popups.grab_popup(root, kind, &seat, serial) {
+        let mut grab = match self.popups.grab_popup(root.into(), kind, &seat, serial) {
             Ok(grab) => grab,
             Err(error) => return tracing::debug!("a popup cannot grab the input: {error}"),
         };

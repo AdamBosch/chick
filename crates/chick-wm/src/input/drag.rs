@@ -90,15 +90,15 @@ impl State {
     }
 
     /// A client wants this, because the user pressed a button on its title bar or
-    /// its edge.
-    pub fn drag_requested(&mut self, window: Window, request: Request, serial: Serial) {
+    /// its edge. X11 has no serial for that button.
+    pub fn drag_requested(&mut self, window: Window, request: Request, serial: Option<Serial>) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
         // Otherwise the button is up again, or this is not about a button.
         let start = pointer
             .grab_start_data()
-            .filter(|_| pointer.has_grab(serial));
+            .filter(|_| serial.is_none_or(|serial| pointer.has_grab(serial)));
         let Some(start) = start else {
             return;
         };

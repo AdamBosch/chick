@@ -2,6 +2,7 @@
 
 pub mod binds;
 pub mod drag;
+pub mod focus;
 pub mod pressed;
 
 use std::sync::LazyLock;

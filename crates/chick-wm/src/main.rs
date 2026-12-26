@@ -13,6 +13,7 @@ mod rules;
 mod scratchpad;
 mod screen;
 mod state;
+mod xwayland;
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -113,6 +114,9 @@ fn run(config: Option<PathBuf>, command: &[OsString]) -> Result<(), Box<dyn Erro
     let mut state = State::new(config, theme, &mut display, &event_loop, backend)?;
     state.config_path = path;
     state.find_outputs();
+    if state.config.xwayland {
+        state.start_xwayland();
+    }
     if let [program, arguments @ ..] = command {
         state.start(program, arguments);
     }

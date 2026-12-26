@@ -383,6 +383,7 @@ impl State {
     /// What does not depend on where it is.
     fn describe_window(&self, window: &desktop::Window) -> Window {
         let (title, app_id) = names(window);
+        let x11 = window.x11_surface();
         let surface = window.wl_surface();
         let client = surface.and_then(|surface| surface.client());
         let credentials = client.and_then(|c| c.get_credentials(&self.display).ok());
@@ -390,7 +391,11 @@ impl State {
             id: window_id(window),
             app_id,
             title,
-            pid: credentials.map(|credentials| credentials.pid),
+            pid: match x11 {
+                // The other one is Xwayland itself.
+                Some(x11) => x11.pid().and_then(|pid| pid.try_into().ok()),
+                None => credentials.map(|credentials| credentials.pid),
+            },
             workspace: None,
             rect: rect(layout::Rect::default()),
             focused: false,
@@ -398,7 +403,7 @@ impl State {
             fullscreen: false,
             maximized: false,
             urgent: false,
-            xwayland: false,
+            xwayland: x11.is_some(),
         }
     }
 }

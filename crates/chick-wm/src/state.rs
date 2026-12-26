@@ -1,5 +1,6 @@
 //! Everything the compositor knows, and what it does with windows.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
@@ -30,11 +31,13 @@ use smithay::wayland::shell::xdg::{
     SurfaceCachedState, ToplevelStateSet, ToplevelSurface, XdgToplevelSurfaceData,
 };
 use smithay::wayland::socket::ListeningSocketSource;
+use smithay::xwayland::X11Surface;
 
 use crate::backend::Backend;
 use crate::config::Config;
 use crate::input::binds::Binds;
 use crate::input::drag::Drag;
+use crate::input::focus::Focus;
 use crate::input::pressed::Pressed;
 use crate::ipc::Ipc;
 use crate::layout::{
@@ -48,6 +51,7 @@ use crate::reload::keymap;
 use crate::rules::{Wishes, wishes};
 use crate::scratchpad::Scratchpads;
 use crate::screen::{Placed, Screen, describe, windows_on};
+use crate::xwayland::{self, Loose, X11, menu_rect};
 use chick_ipc::{Action, DEFAULT_MODE, LayoutTarget, Step, Toward, WorkspaceTarget};
 
 /// A surface, and where it starts.
@@ -58,6 +62,8 @@ enum Owner<'a> {
     Lock,
     Window(&'a Placed),
     Layer(&'a Layer),
+    /// Of an X11 program.
+    Menu,
 }
 
 pub struct State {
@@ -85,6 +91,7 @@ pub struct State {
     pub protocols: Protocols,
     pub ipc: Ipc,
     pub popups: PopupManager,
+    pub x11: X11,
 
     pub workspaces: Workspaces<Window>,
     pub scratchpads: Scratchpads<Window>,
@@ -159,6 +166,7 @@ impl State {
             protocols,
             ipc,
             popups: PopupManager::default(),
+            x11: X11::default(),
             scratchpads: Scratchpads::default(),
             unmapped: Vec::new(),
             layers: Vec::new(),
@@ -191,8 +199,13 @@ impl State {
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", "chick")
-            // Without XWayland, this one belongs to another compositor.
+            // This one can belong to another compositor.
             .env_remove("DISPLAY")
+            .envs(
+                self.x11
+                    .display
+                    .map(|number| ("DISPLAY", format!(":{number}"))),
+            )
             .stdin(Stdio::null())
             // Ctrl+C in a terminal this was started from should not end it.
             .process_group(0);
@@ -231,6 +244,10 @@ impl State {
                 let focused = self.workspaces.active().focused();
                 if let Some(toplevel) = focused.and_then(Window::toplevel) {
                     toplevel.send_close();
+                } else if let Some(surface) = focused.and_then(Window::x11_surface)
+                    && let Err(error) = surface.close()
+                {
+                    return Err(error.to_string());
                 }
                 return Ok(());
             }
@@ -438,17 +455,18 @@ impl State {
 
         let shown = self.focused_screen().is_some();
         let focused = self.workspaces.active().focused().filter(|_| shown);
-        let window = focused.and_then(|window| window.wl_surface().map(|s| s.into_owned()));
+        let window = focused.and_then(Focus::of);
         let layer = self.layer_with_keyboard();
         let surface = match self.is_locked() {
-            true => self.lock_with_keyboard(),
-            false => layer.map(|layer| layer.wl_surface().clone()).or(window),
+            true => self.lock_with_keyboard().map(Focus::from),
+            false => layer.map(|l| l.wl_surface().clone().into()).or(window),
         };
         if let Some(keyboard) = self.seat.get_keyboard()
             && keyboard.current_focus() != surface
         {
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
+        self.stack_x11();
         self.update_inhibition();
         let statuses = self.workspaces.statuses();
         let outputs: Vec<Output> = self.screens.iter().map(|s| s.output.clone()).collect();
@@ -562,12 +580,15 @@ impl State {
     /// Tells a window how to look. Sends nothing if it knows already.
     fn configure(&self, place: &Place<Window>, area: Rect, focused: bool, visible: bool) {
         let window = &place.window;
-        let Some(toplevel) = window.toplevel() else {
-            return;
-        };
         let border = match place.mode {
             WindowMode::Full(Full::Fullscreen) => 0,
             _ => 2 * self.border_width(),
+        };
+        if let Some(surface) = window.x11_surface() {
+            return configure_x11(surface, place, border / 2, focused, visible);
+        }
+        let Some(toplevel) = window.toplevel() else {
+            return;
         };
         let content = |(w, h): (i32, i32)| ((w - border).max(1), (h - border).max(1));
         let tiled = place.mode == WindowMode::Tiled;
@@ -603,6 +624,9 @@ impl State {
 
     /// Tells a window that it cannot be seen any more.
     pub fn deactivate(&self, window: &Window) {
+        if let Some(surface) = window.x11_surface() {
+            set_x11_states(surface, false, false);
+        }
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_pending_state(|state| {
                 set(&mut state.states, WindowState::Activated, false);
@@ -629,11 +653,14 @@ impl State {
                 hidden: false,
             }
         } else if wishes.floating == Some(true) {
+            // X11 windows always have a size.
+            let own = window.is_x11().then(|| self.outer_size(window));
+            let size = wishes.size.or(own);
             Place {
                 window: window.clone(),
-                rect: area,
+                rect: size.map_or(area, |size| area.centered(size)),
                 mode: WindowMode::Floating,
-                wanted: wishes.size,
+                wanted: size,
                 hidden: false,
             }
         } else {
@@ -655,7 +682,7 @@ impl State {
 
     /// How a window should open: what it asks for, unless the config says something
     /// else. Also the name of the scratchpad it goes to.
-    fn wishes(&self, window: &Window) -> (Wishes, Option<String>) {
+    pub fn wishes(&self, window: &Window) -> (Wishes, Option<String>) {
         let (title, app_id) = names(window);
         let mut wishes = wishes(&self.config.rules, &app_id, &title);
         let mut pads = self.config.scratchpads.iter();
@@ -673,6 +700,14 @@ impl State {
         wishes
             .fullscreen
             .get_or_insert_with(|| wants_fullscreen(window));
+        if let Some(surface) = window.x11_surface()
+            && wishes.floating == Some(true)
+            && xwayland::fixed_size(surface).is_some()
+        {
+            wishes
+                .size
+                .get_or_insert_with(|| self.floating_size(window));
+        }
         (wishes, pad.map(|(name, _)| name.clone()))
     }
 
@@ -683,7 +718,20 @@ impl State {
         (size.w.max(1) + border, size.h.max(1) + border)
     }
 
+    /// The size a window would like to have, with its border.
+    pub fn floating_size(&self, window: &Window) -> (i32, i32) {
+        let border = 2 * self.border_width();
+        match window.x11_surface().and_then(xwayland::fixed_size) {
+            Some(size) => (size.w + border, size.h + border),
+            None => self.outer_size(window),
+        }
+    }
+
     pub fn map(&mut self, window: Window) {
+        if let Some(surface) = window.x11_surface() {
+            let loose = Cell::new(xwayland::floats(surface));
+            window.user_data().insert_if_missing(|| Loose(loose));
+        }
         self.unmapped.retain(|other| *other != window);
         self.clicked_layer = None;
         let (wishes, scratchpad) = self.wishes(&window);
@@ -713,6 +761,8 @@ impl State {
         if wishes.floating == Some(true) {
             let parent = window.toplevel().and_then(|toplevel| toplevel.parent());
             let parent = parent.and_then(|parent| self.window_of(&parent));
+            let x11 = window.x11_surface();
+            let parent = parent.or_else(|| self.x11_parent(x11?));
             let screen = parent.as_ref().and_then(|parent| self.screen_with(parent));
             // It opens next to its parent, on whatever output that is.
             let within = screen.and_then(|screen| {
@@ -751,7 +801,12 @@ impl State {
     /// Follows the size of a floating window, which it can change by itself.
     pub fn follow_size(&mut self, window: &Window) {
         let size = self.outer_size(window);
-        let Some((floats, settled)) = window.toplevel().and_then(answer) else {
+        let answer = match window.toplevel() {
+            Some(toplevel) => answer(toplevel),
+            // What X11 windows are told is what they are.
+            None => Some((true, true)),
+        };
+        let Some((floats, settled)) = answer else {
             return;
         };
         let resizing = self.drag.as_ref().is_some_and(|drag| drag.resizes(window));
@@ -765,6 +820,12 @@ impl State {
         }
     }
 
+    /// Whether an X11 window can choose its size.
+    pub fn x11_floats(&self, window: &Window) -> bool {
+        let mut all = self.workspaces.all();
+        all.any(|workspace| workspace.mode(window) == Some(WindowMode::Floating))
+    }
+
     /// A client wants to begin or end fullscreen.
     pub fn request_fullscreen(&mut self, window: &Window, on: bool) {
         if let Some(workspace) = self.workspaces.of_mut(window) {
@@ -775,6 +836,11 @@ impl State {
             }
         } else if self.scratchpads.is_hidden(window) {
             // It only comes back when the user wants it.
+        } else if let Some(surface) = window.x11_surface() {
+            if let Err(error) = surface.set_fullscreen(on) {
+                tracing::debug!("cannot tell an X11 window that it is fullscreen: {error}");
+            }
+            self.configure_new(window);
         } else if let Some(toplevel) = window.toplevel() {
             // Remembered here until it is mapped.
             toplevel.with_pending_state(|state| {
@@ -810,14 +876,14 @@ impl State {
     pub fn placed_under(&self, position: Point<f64, Logical>) -> Option<&Placed> {
         match self.under(position)?.1 {
             Owner::Window(placed) => Some(placed),
-            Owner::Layer(_) | Owner::Lock => None,
+            Owner::Layer(_) | Owner::Menu | Owner::Lock => None,
         }
     }
 
     pub fn layer_under(&self, position: Point<f64, Logical>) -> Option<&Layer> {
         match self.under(position)?.1 {
             Owner::Layer(layer) => Some(layer),
-            Owner::Window(_) | Owner::Lock => None,
+            Owner::Window(_) | Owner::Menu | Owner::Lock => None,
         }
     }
 
@@ -864,11 +930,20 @@ impl State {
             let found = inside.then(|| window(placed, WindowSurfaceType::TOPLEVEL));
             Some((found.flatten(), Owner::Window(placed)))
         };
+        let menu = || {
+            self.x11.menus.iter().find_map(|menu| {
+                let origin = Point::from((menu_rect(menu).x, menu_rect(menu).y));
+                let found = menu.surface_under(position - origin.to_f64(), WindowSurfaceType::ALL);
+                let (surface, location) = found?;
+                Some((Some((surface, (location + origin).to_f64())), Owner::Menu))
+            })
+        };
         const POPUP: WindowSurfaceType = WindowSurfaceType::POPUP;
         const TOPLEVEL: WindowSurfaceType = WindowSurfaceType::TOPLEVEL;
         on(Level::Overlay, POPUP)
             .or_else(|| on(Level::Overlay, TOPLEVEL))
             .or_else(|| on(Level::Top, POPUP))
+            .or_else(menu)
             .or_else(popup)
             .or_else(|| on(Level::Top, TOPLEVEL))
             .or_else(content)
@@ -913,8 +988,59 @@ fn set(states: &mut ToplevelStateSet, name: WindowState, on: bool) {
     }
 }
 
+/// Tells an X11 window where it is, and how large.
+fn configure_x11(
+    surface: &X11Surface,
+    place: &Place<Window>,
+    border: i32,
+    focused: bool,
+    visible: bool,
+) {
+    let (w, h) = place.wanted.unwrap_or((place.rect.w, place.rect.h));
+    let size = ((w - 2 * border).max(1), (h - 2 * border).max(1));
+    let corner = (place.rect.x + border, place.rect.y + border);
+    let rect = Rectangle::new(corner.into(), size.into());
+    let fullscreen = place.mode == WindowMode::Full(Full::Fullscreen);
+    let maximized = place.mode == WindowMode::Full(Full::Maximized);
+    let result = (|| {
+        if surface.geometry() != rect {
+            surface.configure(rect).map_err(|error| error.to_string())?;
+        }
+        if surface.is_fullscreen() != fullscreen {
+            let result = surface.set_fullscreen(fullscreen);
+            result.map_err(|error| error.to_string())?;
+        }
+        if surface.is_maximized() != maximized {
+            let result = surface.set_maximized(maximized);
+            result.map_err(|error| error.to_string())?;
+        }
+        Ok::<_, String>(())
+    })();
+    if let Err(error) = result {
+        // Only happens when Xwayland is gone.
+        tracing::debug!("cannot configure an X11 window: {error}");
+    }
+    set_x11_states(surface, focused, visible);
+}
+
+fn set_x11_states(surface: &X11Surface, focused: bool, visible: bool) {
+    let mut result = Ok(());
+    if surface.is_activated() != focused {
+        result = result.and(surface.set_activated(focused));
+    }
+    if surface.is_minimized() == visible {
+        result = result.and(surface.set_suspended(!visible));
+    }
+    if let Err(error) = result {
+        tracing::debug!("cannot configure an X11 window: {error}");
+    }
+}
+
 /// Whether a window that is not mapped yet asked for this.
 fn wants_fullscreen(window: &Window) -> bool {
+    if let Some(surface) = window.x11_surface() {
+        return surface.is_fullscreen();
+    }
     window.toplevel().is_some_and(|toplevel| {
         toplevel.with_pending_state(|state| state.states.contains(WindowState::Fullscreen))
     })
@@ -922,6 +1048,9 @@ fn wants_fullscreen(window: &Window) -> bool {
 
 /// Dialogs float, and windows that cannot be resized.
 fn wants_to_float(window: &Window) -> bool {
+    if let Some(surface) = window.x11_surface() {
+        return xwayland::floats(surface);
+    }
     let Some(toplevel) = window.toplevel() else {
         return false;
     };

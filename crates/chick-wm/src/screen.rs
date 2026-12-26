@@ -20,6 +20,7 @@ use chick_ipc::{OutputTarget, Step, Toward};
 
 use crate::layout::{Full, Mode, Rect, arrange_screens, neighbour};
 use crate::state::{State, direction};
+use crate::xwayland::menu_rect;
 
 /// How long clients can still ask for an output that is gone. Without this, the
 /// ones that did not know yet would get an error.
@@ -254,6 +255,11 @@ impl State {
         for placed in windows_on(&self.screens, screen) {
             let window = &placed.window;
             window.send_frame(output, time, now, |_, _| Some(output.clone()));
+        }
+        for menu in &self.x11.menus {
+            if screen.rect.overlaps(menu_rect(menu)) {
+                menu.send_frame(output, time, now, |_, _| Some(output.clone()));
+            }
         }
         let fullscreen = screen.has_fullscreen();
         for layer in &self.layers {
