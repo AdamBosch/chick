@@ -1,0 +1,13 @@
+[package]
+name = "chick-shot"
+description = "Screenshots and region selection"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chick-common.workspace = true
+chick-ui.workspace = true

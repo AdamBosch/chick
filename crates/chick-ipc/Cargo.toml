@@ -1,0 +1,11 @@
+[package]
+name = "chick-ipc"
+description = "Message types and client for talking to chick-wm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

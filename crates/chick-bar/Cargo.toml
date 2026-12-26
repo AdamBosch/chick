@@ -1,0 +1,14 @@
+[package]
+name = "chick-bar"
+description = "Status bar"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chick-common.workspace = true
+chick-ipc.workspace = true
+chick-ui.workspace = true

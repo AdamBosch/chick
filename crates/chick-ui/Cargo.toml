@@ -1,0 +1,12 @@
+[package]
+name = "chick-ui"
+description = "Wayland client toolkit: surfaces, input and drawing"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chick-common.workspace = true

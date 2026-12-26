@@ -1,0 +1,11 @@
+[package]
+name = "chick-common"
+description = "Shared config loading, theme, paths and logging"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

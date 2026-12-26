@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Add a third-party crate here the first time a package needs it, then use
+# `name.workspace = true` in that package. This keeps versions in one place.
+[workspace.dependencies]
+chick-common = { path = "crates/chick-common" }
+chick-ui = { path = "crates/chick-ui" }
+chick-ipc = { path = "crates/chick-ipc" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
