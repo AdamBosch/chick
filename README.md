@@ -18,7 +18,7 @@ Work in progress: the table below shows what is built. Each package has a README
 | 8 | [chick-launch](crates/chick-launch/README.md) | Application launcher and menu | fuzzel, wofi, rofi | usable |
 | 9 | [chick-bar](crates/chick-bar/README.md) | Status bar | waybar | usable |
 | 10 | [chick-clip](crates/chick-clip/README.md) | Clipboard tools and history | wl-clipboard, cliphist | usable |
-| 11 | [chick-shot](crates/chick-shot/README.md) | Screenshots and region selection | grim, slurp | usable, not yet tried on a real session |
+| 11 | [chick-shot](crates/chick-shot/README.md) | Screenshots and region selection | grim, slurp | usable |
 | 12 | [chick-ipc](crates/chick-ipc/README.md) | Message types and client for talking to chick-wm | shared library | usable |
 | 13 | [chick-wm](crates/chick-wm/README.md) | Wayland compositor and window manager | Hyprland, sway, mango | all milestones done, not yet used for a full day |
 | 14 | [chickctl](crates/chickctl/README.md) | Command-line control for chick-wm | hyprctl, swaymsg | usable |
