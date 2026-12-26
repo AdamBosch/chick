@@ -2,34 +2,122 @@
 
 Status bar. Replaces: waybar.
 
-**Status:** not started
+**Status:** usable (milestones 1 to 4 done), the tray and the keyboard layout module are missing
 
 ## Goal
 A bar on each output, made of modules.
 
 ## Protocols and services
-`wlr-layer-shell-unstable-v1`, `ext-workspace-v1`, D-Bus services per module
+`wlr-layer-shell-unstable-v1`, `ext-workspace-v1`, UPower, BlueZ, iwd and MPRIS over D-Bus, and the PulseAudio interface of PipeWire
 
-## Modules the user has today
-| Position | Modules |
-| --- | --- |
-| Left | bluetooth, network, weather (custom script), keyboard layout |
-| Centre | workspaces |
-| Right | media player, microphone, volume, battery, tray, clock, power menu |
+## Modules
+| Name | Shows | Mouse |
+| --- | --- | --- |
+| `workspaces` | those of the output that are not hidden | click switches |
+| `clock` | time, calendar as tooltip | click shows the date too |
+| `battery` | charge, time left as tooltip | |
+| `volume`, `microphone` | the default device | click mutes, wheel changes |
+| `network` | cable or Wi-Fi, details as tooltip | `on_click` |
+| `bluetooth` | on, off or connected, devices as tooltip | `on_click` |
+| `media` | what plays | click pauses, right is next, middle is previous |
+| `power` | a button | click opens a menu with `chick-launch` |
+| `custom/NAME` | fixed text, or the output of a script | `on_click`, `on_right_click` |
 
-Existing config to match: `~/.config/waybar/` (`config-mango` is the active one).
+A module without its service or device is hidden.
 
 ## Milestones
-1. Empty bar on each output, module interface, clock
-2. Workspaces through `ext-workspace-v1`, with click to switch
-3. Battery and `custom` (run a script, read waybar-style JSON)
-4. Volume, microphone, network, bluetooth, media player
+1. ~~Empty bar on each output, module interface, clock~~ (done)
+2. ~~Workspaces through `ext-workspace-v1`, with click to switch~~ (done)
+3. ~~Battery and `custom` (run a script, read waybar-style JSON)~~ (done)
+4. ~~Volume, microphone, network, bluetooth, media player~~ (done)
 5. Tray (StatusNotifierItem) and menus. This is large, so give it its own chat.
+6. Keyboard layout through `chick-ipc`, hidden on other compositors. On mango, a `custom` module does it, see `example.toml`.
 
 ## Watch out for
 - Prefer events over polling. One slow module must never freeze the bar.
-- The keyboard layout is only known to the focused client, so that module needs `chick-ipc`. Hide it on other compositors.
+- The keyboard layout is only known to the focused client, so that module needs `chick-ipc`.
 - One module per file in `src/modules/`.
 
 ## Done when
-It covers the table above and replaces waybar.
+It covers the user's waybar (`~/.config/waybar/config-mango`) and replaces it.
+
+## Using it
+It can run next to waybar, to compare them:
+
+```bash
+cargo run --release -p chick-bar -- --config crates/chick-bar/example.toml
+```
+
+`example.toml` matches the user's waybar. After changing the config or the theme, reload with `pkill -HUP chick-bar`. If a file has a mistake, the old settings stay and the error is logged.
+
+The config is `~/.config/chick/chick-bar.toml`, or the file given with `--config`. These are the defaults:
+
+```toml
+position = "top"         # or "bottom"
+outputs = []             # such as ["eDP-1"], empty means all
+height = 28              # of the boxes, in logical pixels, as all sizes
+edge_gap = 5             # to the edge of the screen
+side_gap = 8             # to the sides of the screen
+window_gap = 2           # to the windows
+gap = 6                  # between boxes
+padding = 12             # inside the boxes
+
+left = ["workspaces"]    # modules in a list of their own share a box: [["clock", "battery"]]
+center = ["media"]
+right = ["volume", "microphone", "battery", "clock", "bluetooth", "network", "power"]
+
+[clock]                  # as for strftime
+format = "%H:%M"
+other_format = "%a, %d %b, %H:%M"
+
+[battery]                # percent
+warning = 30
+critical = 15
+
+[volume]                 # also [microphone]
+step = 2                 # percent for each step of the wheel, negative turns it around
+
+[network]                # also [bluetooth]
+on_click = ""
+
+[media]
+players = []             # such as ["spotify"], best first, empty means any
+ignore = []
+max_length = 40          # characters
+```
+
+Tables for `custom` modules have these keys, and so does `[power]`:
+
+```toml
+[custom.weather]
+text = ""                # shown until `exec` prints something
+exec = "weather.py"      # run by sh
+interval = 1800          # seconds; without it, exec runs once and every line replaces the text
+json = true              # reads `text`, `tooltip` and `class`, as for waybar
+on_click = ""            # `exec` runs again after it
+on_right_click = ""
+```
+
+The classes `muted`, `accent`, `warning` and `critical` change the colours. `text` and `tooltip` may have `<b>`, `<i>` and `<u>`. Other Pango markup is shown as it is.
+
+## Decisions
+- A module implements `Module` (`src/modules/mod.rs`): what it shows, its tooltip, and what the mouse does. It gets events through its `Slot`, and after each one the bar compares what all modules show and draws only if that changed.
+- Each D-Bus service has a thread and a connection of its own (`bus.rs`). Any signal of the service makes it read the whole state again, which is simpler than following each change. Only UPower may be started by asking for it.
+- `libpulse-binding` is used for the volume. The `pipewire` crate would need far more code to find and set volumes, and clang to build.
+- iwd tells when the signal strength passes one of four limits, so nothing is polled. Only one program can ask for that at a time. With other Wi-Fi services, such as NetworkManager, there is no network name or strength.
+- Scripts run in process groups of their own, which end with the bar. One that fails runs again within 30 seconds, for example when there is no network yet after login.
+- A reload starts everything over in the same process, so the bar is gone for a moment.
+- Tooltips are layer surfaces of their own that let clicks through, because `chick-ui` has no popups.
+- If a screen is too narrow, the centre is hidden first, then boxes on the left.
+- The text of `custom` modules, tooltips included, uses `chick_ui::markup`, shared with `chick-notify`.
+
+## Testing
+`tests/bar.rs` runs the program against a fake compositor on a D-Bus of its own. It needs `dbus-daemon`. It covers outputs that come and go, drawing only on changes, workspaces, scripts, clicks, tooltips, reloading, services that start and stop (a player and a battery), and missing protocols.
+
+On 2026-12-26, seen in a headless mango with a virtual pointer: scales 1 and 1.5, both positions, hotplug, tooltips, the user's weather script, and with a PipeWire of its own the wheel, muting, and the sound server going away and coming back. Five reloads left no threads or files open. While idle it did not wake up once in 10 seconds, and used about 18 MB of memory.
+
+On the same day, for a few seconds next to waybar on the live session with two monitors: it showed the same workspaces, layout, weather, track, volume, battery, time and Wi-Fi.
+
+A second PipeWire with WirePlumber is not isolated: it sets the volumes of the real sound card. Test with a null sink and without WirePlumber.
+
+Not tried: clicks on the live session, the power menu, running on battery, connecting Bluetooth devices, a change in Wi-Fi strength, a cable, suspend, and a compositor other than mango.

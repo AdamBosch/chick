@@ -44,6 +44,7 @@ cargo run -p chick-ui --example gallery
 - `Fonts::new` reads all installed fonts, so create it once. Keep `Text` while it stays the same.
 - `Fonts::layout_spans` lays out text that is partly bold, italic, underlined or in another colour.
 - `ui.last_press()` and `ui.last_key_press()` have the seat and serial of the last click and key, for protocols such as `xdg-activation-v1`.
+- `markup` cleans text from other programs and reads its simple HTML-like markup into spans.
 - `icon` finds and decodes icons by name (icon themes) or path. Turn on the feature `icons` for it. It reads files, so use it on a thread.
 - Import `calloop`, `client` and `protocols` from `chick_ui`, so that the versions match.
 - `KeyboardEvent` has no `Debug`, to keep passwords out of logs. The toolkit clears its own copy of the text. Programs that take passwords must clear `Key::text` themselves.

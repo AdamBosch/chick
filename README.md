@@ -16,7 +16,7 @@ Work in progress: the table below shows what is built. Each package has a README
 | 6 | [chick-lock](crates/chick-lock/README.md) | Screen locker | hyprlock, swaylock | usable, not yet tried on a real session |
 | 7 | [chick-notify](crates/chick-notify/README.md) | Notification daemon | mako, dunst | usable |
 | 8 | [chick-launch](crates/chick-launch/README.md) | Application launcher and menu | fuzzel, wofi, rofi | usable |
-| 9 | [chick-bar](crates/chick-bar/README.md) | Status bar | waybar | not started |
+| 9 | [chick-bar](crates/chick-bar/README.md) | Status bar | waybar | usable, no tray yet |
 | 10 | [chick-clip](crates/chick-clip/README.md) | Clipboard tools and history | wl-clipboard, cliphist | not started |
 | 11 | [chick-shot](crates/chick-shot/README.md) | Screenshots and region selection | grim, slurp | not started |
 | 12 | [chick-ipc](crates/chick-ipc/README.md) | Message types and client for talking to chick-wm | shared library | not started |
