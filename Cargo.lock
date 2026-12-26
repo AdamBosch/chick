@@ -473,7 +473,6 @@ dependencies = [
 name = "chickctl"
 version = "0.1.0"
 dependencies = [
- "chick-common",
  "chick-ipc",
 ]
 

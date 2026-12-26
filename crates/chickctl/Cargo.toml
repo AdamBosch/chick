@@ -9,5 +9,4 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-chick-common.workspace = true
 chick-ipc.workspace = true

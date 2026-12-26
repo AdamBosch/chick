@@ -21,7 +21,7 @@ Work in progress: the table below shows what is built. Each package has a README
 | 11 | [chick-shot](crates/chick-shot/README.md) | Screenshots and region selection | grim, slurp | usable, not yet tried on a real session |
 | 12 | [chick-ipc](crates/chick-ipc/README.md) | Message types and client for talking to chick-wm | shared library | usable |
 | 13 | [chick-wm](crates/chick-wm/README.md) | Wayland compositor and window manager | Hyprland, sway, mango | all milestones done, not yet used for a full day |
-| 14 | [chickctl](crates/chickctl/README.md) | Command-line control for chick-wm | hyprctl, swaymsg | not started |
+| 14 | [chickctl](crates/chickctl/README.md) | Command-line control for chick-wm | hyprctl, swaymsg | usable |
 | 15 | [chick-portal](crates/chick-portal/README.md) | Desktop portal backend | xdg-desktop-portal-hyprland, xdg-desktop-portal-wlr | not started |
 
 The order is not strict. What matters:
