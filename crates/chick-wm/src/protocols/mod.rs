@@ -1,0 +1,205 @@
+//! The Wayland protocols that clients can use.
+
+mod xdg_shell;
+
+use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::renderer::utils::on_commit_buffer_handler;
+use smithay::input::pointer::CursorImageStatus;
+use smithay::input::{Seat, SeatHandler, SeatState};
+use smithay::reexports::wayland_server::backend::ClientData;
+use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
+use smithay::wayland::buffer::BufferHandler;
+use smithay::wayland::compositor::{
+    CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface,
+};
+use smithay::wayland::cursor_shape::CursorShapeManagerState;
+use smithay::wayland::dmabuf::{
+    DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
+};
+use smithay::wayland::output::{OutputHandler, OutputManagerState};
+use smithay::wayland::selection::SelectionHandler;
+use smithay::wayland::selection::data_device::{
+    ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+    set_data_device_focus,
+};
+use smithay::wayland::selection::primary_selection::{
+    PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
+};
+use smithay::wayland::shell::xdg::XdgShellState;
+use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
+use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::wayland::tablet_manager::TabletSeatHandler;
+use smithay::wayland::viewporter::ViewporterState;
+
+use crate::backend::winit::Backend;
+use crate::state::State;
+
+/// What Smithay remembers for each protocol.
+pub struct Protocols {
+    compositor: CompositorState,
+    shm: ShmState,
+    dmabuf: DmabufState,
+    xdg_shell: XdgShellState,
+    data_device: DataDeviceState,
+    primary_selection: PrimarySelectionState,
+}
+
+impl Protocols {
+    pub fn new(display: &DisplayHandle, backend: &mut Backend) -> Self {
+        // These exist as long as the display. There is nothing to remember.
+        OutputManagerState::new_with_xdg_output::<State>(display);
+        XdgDecorationState::new::<State>(display);
+        CursorShapeManagerState::new::<State>(display);
+        ViewporterState::new::<State>(display);
+        Self {
+            compositor: CompositorState::new::<State>(display),
+            shm: ShmState::new::<State>(display, Vec::new()),
+            dmabuf: dmabuf(display, backend),
+            xdg_shell: XdgShellState::new::<State>(display),
+            data_device: DataDeviceState::new::<State>(display),
+            primary_selection: PrimarySelectionState::new::<State>(display),
+        }
+    }
+}
+
+/// Lets clients draw with the GPU. Without it, they are slow but work.
+fn dmabuf(display: &DisplayHandle, backend: &mut Backend) -> DmabufState {
+    let mut state = DmabufState::new();
+    let (formats, device) = backend.dmabuf_formats();
+    let feedback = device.map(|device| DmabufFeedbackBuilder::new(device, formats.clone()).build());
+    match feedback {
+        Some(Ok(feedback)) => {
+            state.create_global_with_default_feedback::<State>(display, &feedback);
+        }
+        other => {
+            if let Some(Err(error)) = other {
+                tracing::warn!("cannot tell clients about the GPU: {error}");
+            }
+            state.create_global::<State>(display, formats);
+        }
+    }
+    state
+}
+
+/// What belongs to a client.
+#[derive(Default)]
+pub struct ClientState {
+    compositor: CompositorClientState,
+}
+
+impl ClientData for ClientState {}
+
+impl CompositorHandler for State {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.protocols.compositor
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        let state = client.get_data::<ClientState>();
+        // The trait leaves no other way. Clients have no influence on this.
+        &state.expect("every client is added with this").compositor
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        on_commit_buffer_handler::<Self>(surface);
+        if is_sync_subsurface(surface) {
+            // It changes together with its parent.
+            return;
+        }
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        if let Some(window) = self.window_of(&root) {
+            window.on_commit();
+            if root == *surface {
+                self.on_window_commit(&window);
+            }
+        }
+        self.on_popup_commit(surface);
+        self.backend.queue_redraw();
+    }
+}
+
+impl BufferHandler for State {
+    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
+}
+
+impl ShmHandler for State {
+    fn shm_state(&self) -> &ShmState {
+        &self.protocols.shm
+    }
+}
+
+impl DmabufHandler for State {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.protocols.dmabuf
+    }
+
+    fn dmabuf_imported(&mut self, _: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+        if self.backend.import_dmabuf(&dmabuf) {
+            // Fails if the client is gone.
+            let _ = notifier.successful::<Self>();
+        } else {
+            notifier.failed();
+        }
+    }
+}
+
+impl SeatHandler for State {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.seat_state
+    }
+
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(Resource::client);
+        set_data_device_focus(&self.display, seat, client.clone());
+        set_primary_focus(&self.display, seat, client);
+    }
+
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.backend.show_cursor(&image);
+        self.cursor = image;
+        self.backend.queue_redraw();
+    }
+}
+
+// Only here because the cursor shape protocol also covers tablets.
+impl TabletSeatHandler for State {}
+
+impl OutputHandler for State {}
+
+impl SelectionHandler for State {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for State {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.protocols.data_device
+    }
+}
+
+impl ClientDndGrabHandler for State {}
+impl ServerDndGrabHandler for State {}
+
+impl PrimarySelectionHandler for State {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.protocols.primary_selection
+    }
+}
+
+smithay::delegate_compositor!(State);
+smithay::delegate_cursor_shape!(State);
+smithay::delegate_data_device!(State);
+smithay::delegate_dmabuf!(State);
+smithay::delegate_output!(State);
+smithay::delegate_primary_selection!(State);
+smithay::delegate_seat!(State);
+smithay::delegate_shm!(State);
+smithay::delegate_viewporter!(State);

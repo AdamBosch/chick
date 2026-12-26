@@ -1,0 +1,33 @@
+# ~/.config/chick/chick-wm.toml
+# Every key is optional. These are the defaults. Colours and the border width come from
+# theme.toml.
+
+mod = "super"      # what `mod` means below: super, alt, ctrl or shift
+nested_mod = "alt" # the same, when running in a window
+
+[input]
+keyboard_layout = ""  # such as "us,se"
+keyboard_variant = ""
+keyboard_options = "" # such as "grp:alt_shift_toggle"
+repeat_rate = 50      # per second
+repeat_delay = 300    # milliseconds
+focus_follows_mouse = true
+
+[layout]
+default = "tile"     # tile, vertical-tile or scroller
+inner_gap = [7, 5]   # horizontal and vertical, between windows
+outer_gap = [5, 3]   # horizontal and vertical, at the edges of the screen
+master_ratio = 0.55  # tile, vertical-tile: how much the master gets
+new_is_master = true # tile, vertical-tile: otherwise new windows go after the focused one
+column_width = 0.8   # scroller: how much of the screen a window gets
+peek = 20            # scroller: pixels of the next window that stay visible
+
+[workspaces]
+count = 9
+layouts = {} # such as { 3 = "scroller", 4 = "vertical-tile" }
+
+# Added to the built-in bindings, which are listed in the README. "none" removes one.
+[binds]
+# "mod+Return" = "spawn foot"
+# "mod+shift+q" = "quit"
+# "mod+m" = "none"

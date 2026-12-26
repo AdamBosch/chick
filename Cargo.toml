@@ -39,6 +39,10 @@ serde_path_to_error = "0.1.20"
 # For programs that start others. Unlike the signals of `calloop`, it blocks none, and
 # child processes would inherit that.
 signal-hook = { version = "0.4.6", default-features = false }
+# The compositor library under `chick-wm`. Only the features in use: the default ones also
+# build X11, Vulkan and pixman support. `backend_drm` is there to find the render node of
+# the GPU, which clients need to share GPU buffers.
+smithay = { version = "0.7.1", default-features = false, features = ["backend_drm", "backend_winit", "desktop", "wayland_frontend"] }
 # Also re-exports `calloop`, `wayland-client` and the protocols, in matching versions.
 smithay-client-toolkit = "0.21.1"
 thiserror = "2.0.24"

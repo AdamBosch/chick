@@ -1,10 +1,160 @@
 //! Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
-//!
-//! Not implemented yet. See this crate's README.md for the plan.
 
+mod backend;
+mod config;
+mod input;
+mod layout;
+mod protocols;
+mod render;
+mod state;
+
+use std::error::Error;
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
+use chick_common::theme::Theme;
+use chick_common::{config as files, logging};
+use smithay::reexports::calloop::EventLoop;
+use smithay::reexports::wayland_server::Display;
+
+use crate::config::Config;
+use crate::state::State;
+
+const USAGE: &str = "\
+A Wayland compositor that tiles and scrolls. For now, it only runs in a window.
+
+Usage: chick-wm [--config FILE] [COMMAND...]
+
+Runs COMMAND once it is ready.
+
+Options:
+  -c, --config FILE  Use this instead of ~/.config/chick/chick-wm.toml
+  -h, --help         Show this help
+  -V, --version      Show the version
+
+Ctrl+Alt+Shift+Q always quits.";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Arguments {
+    Run {
+        config: Option<PathBuf>,
+        command: Vec<OsString>,
+    },
+    Help,
+    Version,
+}
+
 fn main() -> ExitCode {
-    eprintln!("chick-wm: not implemented yet");
-    ExitCode::FAILURE
+    let result = match parse_args(std::env::args_os().skip(1)) {
+        Ok(Arguments::Run { config, command }) => {
+            logging::init();
+            run(config, &command)
+        }
+        Ok(Arguments::Help) => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        Ok(Arguments::Version) => {
+            println!("chick-wm {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Err(message) => Err(message.into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("chick-wm: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, String> {
+    let mut args = args.into_iter();
+    let mut config = None;
+    let mut command = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("-c" | "--config") => {
+                config = Some(args.next().ok_or("--config needs a file")?.into());
+            }
+            Some("-h" | "--help") => return Ok(Arguments::Help),
+            Some("-V" | "--version") => return Ok(Arguments::Version),
+            Some("--") => {
+                command.extend(args);
+                break;
+            }
+            Some(option) if option.starts_with('-') => {
+                return Err(format!("unknown argument {option:?}, see --help"));
+            }
+            _ => {
+                command.push(arg);
+                command.extend(args);
+                break;
+            }
+        }
+    }
+    Ok(Arguments::Run { config, command })
+}
+
+fn run(config: Option<PathBuf>, command: &[OsString]) -> Result<(), Box<dyn Error>> {
+    let config: Config = match config {
+        Some(path) => files::load_file(&path)?,
+        None => files::load(env!("CARGO_PKG_NAME"))?,
+    };
+    let theme = Theme::load()?;
+
+    let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
+    let mut display: Display<State> = Display::new()?;
+    let backend = backend::winit::init(&event_loop.handle())?;
+    let mut state = State::new(config, theme, &mut display, &event_loop, backend)?;
+    state.arrange();
+    if let [program, arguments @ ..] = command {
+        state.start(program, arguments);
+    }
+
+    let mut failure = None;
+    event_loop.run(None, &mut state, |state| {
+        // Something happened. Handle what clients sent, then answer.
+        let result = display.dispatch_clients(state).and_then(|_| {
+            state.popups.cleanup();
+            display.flush_clients()
+        });
+        if let Err(error) = result {
+            failure = Some(error);
+            state.stop();
+        }
+    })?;
+    failure.map_or(Ok(()), |error| Err(error.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Arguments, String> {
+        parse_args(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn parses_arguments() {
+        assert_eq!(
+            parse(&["-c", "a.toml", "foot", "-e", "--help"]),
+            Ok(Arguments::Run {
+                config: Some("a.toml".into()),
+                command: vec!["foot".into(), "-e".into(), "--help".into()],
+            })
+        );
+        assert_eq!(
+            parse(&["--", "-odd"]),
+            Ok(Arguments::Run {
+                config: None,
+                command: vec!["-odd".into()],
+            })
+        );
+        assert_eq!(parse(&["-h"]), Ok(Arguments::Help));
+        assert!(parse(&["--config"]).is_err());
+        assert!(parse(&["--nope"]).is_err());
+    }
 }
