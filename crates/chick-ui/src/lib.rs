@@ -115,7 +115,7 @@ pub use canvas::{Canvas, Image, Rect};
 pub use input::{Key, KeyboardEvent, PointerEvent, PointerKind, Scroll};
 pub use output::{Output, OutputId};
 pub use surface::{LayerOptions, Margin, SurfaceId};
-pub use text::{Fonts, Text, TextStyle};
+pub use text::{Fonts, Span, Text, TextStyle};
 pub use ui::Ui;
 
 pub use smithay_client_toolkit::dispatch2::Dispatch2;

@@ -1,11 +1,12 @@
 //! Fonts and text layout.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use chick_common::theme;
 use cosmic_text::{
     Attrs, Buffer, CacheKey, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, LayoutRun,
-    Metrics, Shaping, SwashCache, SwashImage, Weight, Wrap,
+    Metrics, Shaping, Style, SwashCache, SwashImage, Weight, Wrap,
 };
 
 /// Height of a line, as a multiple of the font size.
@@ -47,6 +48,18 @@ impl Default for TextStyle {
     }
 }
 
+/// A part of a text with a look of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Span {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+/// Marks the glyphs to underline.
+pub(crate) const UNDERLINE: usize = 1;
+
 /// Text that is ready to draw, at any scale. Keep it while the text is the
 /// same, because layout takes longer than drawing.
 pub struct Text {
@@ -54,6 +67,13 @@ pub struct Text {
     max_lines: usize,
     width: f32,
     height: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Look {
+    bold: bool,
+    italic: bool,
+    underline: bool,
 }
 
 impl Fonts {
@@ -69,6 +89,24 @@ impl Fonts {
     ///
     /// This takes time for long texts. Shorten those from other programs first.
     pub fn layout(&mut self, text: &str, style: &TextStyle) -> Text {
+        self.layout_parts(&[(text, Look::default())], style)
+    }
+
+    /// Like [`layout`](Self::layout), for text with several looks.
+    /// [`TextStyle::bold`] makes all of it bold.
+    pub fn layout_spans(&mut self, spans: &[Span], style: &TextStyle) -> Text {
+        let look = |span: &Span| Look {
+            bold: span.bold,
+            italic: span.italic,
+            underline: span.underline,
+        };
+        let parts: Vec<_> = (spans.iter())
+            .map(|span| (span.text.as_str(), look(span)))
+            .collect();
+        self.layout_parts(&parts, style)
+    }
+
+    fn layout_parts(&mut self, parts: &[(&str, Look)], style: &TextStyle) -> Text {
         let size = style.size.unwrap_or(self.font.size);
         // Zero and absurdly large sizes make `cosmic-text` panic or hang.
         let size = if size.is_finite() {
@@ -90,22 +128,31 @@ impl Fonts {
             buffer.set_ellipsize(Ellipsize::End(limit));
         }
 
-        let weight = if style.bold {
-            Weight::BOLD
-        } else {
-            Weight::NORMAL
+        let plain = Attrs::new().family(Family::Name(&self.font.family));
+        let attrs = |look: &Look| {
+            let mut attrs = plain.clone();
+            if look.bold || style.bold {
+                attrs = attrs.weight(Weight::BOLD);
+            }
+            if look.italic {
+                attrs = attrs.style(Style::Italic);
+            }
+            if look.underline {
+                attrs = attrs.metadata(UNDERLINE);
+            }
+            attrs
         };
-        let attrs = Attrs::new()
-            .family(Family::Name(&self.font.family))
-            .weight(weight);
-        let one_line;
-        let text = if max_lines == 1 && text.contains(['\n', '\r']) {
-            one_line = text.replace("\r\n", " ").replace(['\n', '\r'], " ");
-            &one_line
-        } else {
-            text
-        };
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        let parts = parts.iter().map(|(text, look)| {
+            let text = if max_lines == 1 && text.contains(['\n', '\r']) {
+                Cow::from(text.replace("\r\n", " ").replace(['\n', '\r'], " "))
+            } else {
+                Cow::from(*text)
+            };
+            (text, attrs(look))
+        });
+        let parts: Vec<_> = parts.collect();
+        let spans = parts.iter().map(|(text, attrs)| (&**text, attrs.clone()));
+        buffer.set_rich_text(spans, &plain, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.system, false);
 
         let mut text = Text {
@@ -255,6 +302,31 @@ mod tests {
                 assert!((first.unwrap().x - skip).abs() < 0.01, "at width {width}");
             }
         }
+    }
+
+    #[test]
+    fn spans_make_one_text() {
+        let Some(mut fonts) = fonts() else { return };
+        let span = |text: &str, underline| Span {
+            text: text.into(),
+            underline,
+            ..Span::default()
+        };
+        let style = TextStyle::default();
+        let spans = [span("one ", false), span("two\n", true), span("six", false)];
+        let text = fonts.layout_spans(&spans, &style);
+        assert_eq!(text.lines().count(), 1);
+        assert_eq!(text.width(), fonts.layout("one two six", &style).width());
+        let (line, _) = text.lines().next().unwrap();
+        let marked = line.glyphs.iter().filter(|g| g.metadata == UNDERLINE);
+        assert_eq!(marked.count(), 4);
+
+        let two = TextStyle {
+            max_lines: 2,
+            ..style
+        };
+        assert_eq!(fonts.layout_spans(&spans, &two).lines().count(), 2);
+        assert_eq!(fonts.layout_spans(&[], &two).width(), 0.0);
     }
 
     #[test]

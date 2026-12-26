@@ -42,6 +42,8 @@ cargo run -p chick-ui --example gallery
 - Sizes and positions are logical pixels everywhere. Only resize images to physical pixels (`canvas.scale()`), because drawing a large image scaled down is slow and rough.
 - `App::draw` gets an empty canvas and draws everything. Call `ui.redraw(id)` when something changed. For animations, call `canvas.request_frame()` while drawing.
 - `Fonts::new` reads all installed fonts, so create it once. Keep `Text` while it stays the same.
+- `Fonts::layout_spans` lays out text that is partly bold, italic or underlined.
+- `ui.last_press()` has the seat and serial of the last click, for protocols such as `xdg-activation-v1`.
 - Import `calloop`, `client` and `protocols` from `chick_ui`, so that the versions match.
 - `KeyboardEvent` has no `Debug`, to keep passwords out of logs. The toolkit clears its own copy of the text. Programs that take passwords must clear `Key::text` themselves.
 - `click_through` is fixed when the surface is created. Of the other options, only the size can change later (`ui.resize`). Add more when a program needs them.

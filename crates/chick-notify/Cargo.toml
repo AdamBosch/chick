@@ -9,5 +9,19 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+calloop.workspace = true
 chick-common.workspace = true
 chick-ui.workspace = true
+image.workspace = true
+resvg.workspace = true
+serde.workspace = true
+tracing.workspace = true
+zbus = { workspace = true, features = ["service"] }
+
+[dev-dependencies]
+futures-core.workspace = true
+rustix.workspace = true
+toml.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true
+wayland-server.workspace = true

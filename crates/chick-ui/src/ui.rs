@@ -7,6 +7,7 @@ use smithay_client_toolkit::output::OutputState;
 use smithay_client_toolkit::reexports::calloop::LoopHandle;
 use smithay_client_toolkit::reexports::client::globals::GlobalList;
 use smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput;
+use smithay_client_toolkit::reexports::client::protocol::wl_seat::WlSeat;
 use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::client::{Connection, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
@@ -36,6 +37,7 @@ pub struct Ui<A: App> {
     pub(crate) outputs: OutputState,
     pub(crate) seat_state: SeatState,
     pub(crate) seats: Vec<Seat>,
+    pub(crate) last_press: Option<(WlSeat, u32)>,
     pub(crate) compositor: CompositorState,
     pub(crate) shm: Shm,
     layer_shell: Option<LayerShell>,
@@ -70,6 +72,7 @@ impl<A: App> Ui<A> {
             outputs: OutputState::new(&globals, qh),
             seat_state: SeatState::new(&globals, qh),
             seats: Vec::new(),
+            last_press: None,
             compositor,
             shm,
             layer_shell: LayerShell::bind(&globals, qh).ok(),
@@ -128,6 +131,14 @@ impl<A: App> Ui<A> {
     /// For protocols that work on a surface.
     pub fn wl_surface(&self, id: SurfaceId) -> Option<&WlSurface> {
         self.surfaces.get(&id).map(Surface::wl_surface)
+    }
+
+    /// The seat and serial of the last press of a pointer button. For protocols
+    /// that want proof that the user did something.
+    pub fn last_press(&self) -> Option<(&WlSeat, u32)> {
+        self.last_press
+            .as_ref()
+            .map(|(seat, serial)| (seat, *serial))
     }
 
     /// Creates a layer-shell surface. [`App::draw`] is called when it is ready.

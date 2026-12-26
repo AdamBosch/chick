@@ -6,7 +6,7 @@ use tiny_skia::{
     FillRule, FilterQuality, Paint, Path, PathBuilder, Pixmap, PixmapMut, PixmapPaint, Transform,
 };
 
-use crate::text::{Fonts, Text};
+use crate::text::{Fonts, Text, UNDERLINE};
 
 /// An area in logical pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -199,6 +199,12 @@ impl<'a> Canvas<'a> {
             // Whole pixels, or horizontal strokes get blurry.
             let baseline = ((y + line.line_y) * self.scale).round();
             for glyph in line.glyphs {
+                if glyph.metadata == UNDERLINE {
+                    let start = x - skip + glyph.x;
+                    let below = y + line.line_y + 0.12 * glyph.font_size;
+                    let thickness = (glyph.font_size / 14.0).max(1.0 / self.scale);
+                    self.rect(Rect::new(start, below, glyph.w, thickness), color);
+                }
                 let glyph = glyph.physical((left, baseline), self.scale);
                 if let Some(image) = fonts.glyph(glyph.cache_key) {
                     let placement = image.placement;

@@ -24,6 +24,9 @@ futures-core = "0.3.34"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 # Local time with time zones and daylight saving, which `std` does not know.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# Draws SVG icons, which is all that many icon themes have. The default features add text
+# and embedded photos.
+resvg = { version = "0.51.0", default-features = false }
 # System calls without `unsafe`. Already in the tree through `calloop`.
 rustix = { version = "1.1.7", features = ["event", "fs", "pipe", "process", "time"] }
 # Types and constants of the C library. Only for the PAM binding in `chick-lock`.

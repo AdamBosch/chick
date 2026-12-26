@@ -393,6 +393,7 @@ impl<A: App> SeatHandler for State<A> {
     }
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, wl_seat: WlSeat) {
+        self.ui.last_press.take_if(|(seat, _)| *seat == wl_seat);
         let seat = self.seat(&wl_seat);
         seat.drop_pointer();
         seat.drop_keyboard();
@@ -427,6 +428,9 @@ impl<A: App> PointerHandler for State<A> {
                     }
                 }
                 PointerEventKind::Leave { .. } => seat.pointer_focus = None,
+                PointerEventKind::Press { serial, .. } => {
+                    self.ui.last_press = Some((seat.seat.clone(), serial));
+                }
                 _ => {}
             }
             let event = PointerEvent {
