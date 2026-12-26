@@ -18,15 +18,20 @@ chick-ipc = { path = "crates/chick-ipc" }
 calloop = { version = "0.14.5", features = ["signals"] }
 # Text shaping, font fallback and glyph rendering.
 cosmic-text = "0.19.0"
+# The `Stream` trait, for reading D-Bus signals. Already in the tree through `zbus`.
+futures-core = "0.3.34"
 # Image decoding and resizing. The other formats bring in many more crates.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 # Local time with time zones and daylight saving, which `std` does not know.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # System calls without `unsafe`. Already in the tree through `calloop`.
-rustix = { version = "1.1.7", features = ["fs", "process", "time"] }
+rustix = { version = "1.1.7", features = ["event", "fs", "pipe", "process", "time"] }
 serde = { version = "1.0.230", features = ["derive"] }
 # Names the exact key in config errors, which `toml` alone does not.
 serde_path_to_error = "0.1.20"
+# For programs that start others. Unlike the signals of `calloop`, it blocks none, and
+# child processes would inherit that.
+signal-hook = { version = "0.4.6", default-features = false }
 # Also re-exports `calloop`, `wayland-client` and the protocols, in matching versions.
 smithay-client-toolkit = "0.21.1"
 thiserror = "2.0.24"
@@ -36,8 +41,11 @@ toml = { version = "1.2.3", default-features = false, features = ["std", "serde"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "ansi"] }
 # Only for tests, to act as a compositor. Must match the versions `smithay-client-toolkit` uses.
+wayland-protocols = { version = "0.32.13", features = ["server", "staging"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["server"] }
 wayland-server = "0.31.13"
+# D-Bus. Without the `tokio` feature it brings its own small runtime.
+zbus = { version = "6.9.0", default-features = false, features = ["default-rt", "proxy"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
