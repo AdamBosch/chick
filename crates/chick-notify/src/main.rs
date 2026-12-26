@@ -4,7 +4,6 @@ mod activation;
 mod config;
 mod icon;
 mod layout;
-mod markup;
 mod popup;
 mod service;
 mod store;

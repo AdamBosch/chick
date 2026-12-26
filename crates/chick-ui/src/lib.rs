@@ -106,6 +106,7 @@ mod handlers;
 #[cfg(feature = "icons")]
 pub mod icon;
 mod input;
+pub mod markup;
 mod output;
 mod scale;
 mod surface;

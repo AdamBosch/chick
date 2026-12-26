@@ -1,0 +1,30 @@
+# Matches the waybar config `config-mango`. Copy it to ~/.config/chick/chick-bar.toml.
+
+left = ["workspaces", ["custom/language", "custom/layout"], "custom/weather"]
+center = ["media"]
+right = ["volume", "microphone", "battery", "tray", "clock", "network", "power"]
+
+[media]
+players = ["spotify"]
+
+[tray]
+show_passive = true
+
+# Both of these hear about changes from mango, instead of asking every second.
+[custom.language]
+exec = """
+mmsg watch keyboardlayout | jq --unbuffered -r '.layout |
+  if test("english"; "i") then "EN" elif test("swedish"; "i") then "SE"
+  else .[0:2] | ascii_upcase end'
+"""
+
+[custom.layout]
+exec = """
+mmsg watch all-monitors |
+  jq --unbuffered -r '.monitors[] | select(.active) | .layout_symbol'
+"""
+
+[custom.weather]
+exec = "~/.config/waybar/scripts/wttr.py"
+interval = 1800
+json = true

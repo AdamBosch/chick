@@ -58,13 +58,29 @@ pub struct Loader {
 impl Loader {
     /// A path, a `file://` address or a name in the icon theme.
     pub fn named(&self, name: &str) -> Option<Picture> {
+        self.search(name, None)
+    }
+
+    /// Like [`named`](Self::named), but looks first in a directory that has
+    /// icons, or icon themes, of a program.
+    pub fn named_in(&self, directory: &Path, name: &str) -> Option<Picture> {
+        self.search(name, Some(directory))
+    }
+
+    fn search(&self, name: &str, directory: Option<&Path>) -> Option<Picture> {
         if self.size == 0 || name.is_empty() {
             return None;
         }
         let path = match name.strip_prefix("file://") {
             Some(path) => Some(decode_percent(path)),
             None if name.starts_with('/') => Some(name.into()),
-            None => find(&base_directories(), &self.theme, name, self.pixels()),
+            None => find_in(
+                directory,
+                base_directories(),
+                &self.theme,
+                name,
+                self.pixels(),
+            ),
         };
         let Some(path) = path else {
             tracing::debug!("no icon named {name:?}");
@@ -196,6 +212,25 @@ fn base_directories() -> Vec<PathBuf> {
     bases
 }
 
+/// Like [`find`], but the files in `directory` come first.
+fn find_in(
+    directory: Option<&Path>,
+    mut bases: Vec<PathBuf>,
+    theme: &str,
+    name: &str,
+    pixels: u32,
+) -> Option<PathBuf> {
+    if let Some(directory) = directory.filter(|_| !name.contains('/')) {
+        let mut files = files(directory, name).into_iter();
+        if let Some(path) = files.find(|path| path.is_file()) {
+            return Some(path);
+        }
+        // Its themes have no `index.theme`, but those installed do.
+        bases.insert(0, directory.into());
+    }
+    find(&bases, theme, name, pixels)
+}
+
 /// Looks for an icon in the theme, those it builds on, and outside of themes.
 fn find(bases: &[PathBuf], theme: &str, name: &str, pixels: u32) -> Option<PathBuf> {
     if name.contains('/') {
@@ -324,6 +359,30 @@ mod tests {
         assert_eq!(fit((30, 15), 10.0), (10.0, 5.0));
         assert_eq!(fit((1000, 1), 10.0), (10.0, 1.0));
         assert_eq!(fit((5, 5), 10.0), (10.0, 10.0));
+    }
+
+    #[test]
+    fn a_directory_of_a_program_comes_first() {
+        let name = format!("chick-ui-own-icons-{}", std::process::id());
+        let base = std::env::temp_dir().join(name);
+        let (own, shared) = (base.join("own"), base.join("shared"));
+        fs::create_dir_all(own.join("hicolor/16")).unwrap();
+        fs::create_dir_all(shared.join("hicolor/16")).unwrap();
+        let index = "[Icon Theme]\nDirectories=16\n[16]\nSize=16\n";
+        fs::write(shared.join("hicolor/index.theme"), index).unwrap();
+        let files = [
+            own.join("a.png"),
+            shared.join("hicolor/16/a.png"),
+            own.join("hicolor/16/b.png"),
+            shared.join("hicolor/16/b.png"),
+            shared.join("hicolor/16/c.png"),
+        ];
+        files.iter().for_each(|file| fs::write(file, "").unwrap());
+        let find = |name| find_in(Some(&own), vec![shared.clone()], "none", name, 16);
+        let found = ["a", "b", "c", "../own/a"].map(find);
+        fs::remove_dir_all(&base).unwrap();
+        let [a, _, b, _, c] = files.map(Some);
+        assert_eq!(found, [a, b, c, None]);
     }
 
     #[test]
