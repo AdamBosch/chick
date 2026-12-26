@@ -15,6 +15,7 @@ serde.workspace = true
 smithay.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+xcursor.workspace = true
 
 [dev-dependencies]
 toml.workspace = true

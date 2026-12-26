@@ -14,7 +14,7 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::{
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Point, Serial};
+use smithay::utils::{Point, Rectangle, Serial};
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
 use smithay::wayland::shell::xdg::{
@@ -23,6 +23,7 @@ use smithay::wayland::shell::xdg::{
 
 use crate::input::drag::Request;
 use crate::layout::Edges;
+use crate::screen::Placed;
 use crate::state::State;
 
 impl State {
@@ -62,20 +63,28 @@ impl State {
     }
 
     /// Keeps a popup on the screen, if its rules allow that.
-    fn place_popup(&self, popup: &PopupSurface) {
+    pub(super) fn place_popup(&self, popup: &PopupSurface) {
         let kind = PopupKind::Xdg(popup.clone());
         let Ok(root) = find_popup_root_surface(&kind) else {
             return;
         };
-        let mut placed = self.placed.iter();
-        let Some(placed) =
-            placed.find(|placed| placed.window.wl_surface().as_deref() == Some(&root))
-        else {
+        let window = || {
+            let is_root = |p: &&Placed| p.window.wl_surface().as_deref() == Some(&root);
+            let mut screens = self.screens.iter();
+            screens.find_map(|screen| {
+                let placed = screen.placed.iter().find(is_root)?;
+                Some((placed.content(), screen.rect))
+            })
+        };
+        let layer = || {
+            let layer = self.layer_of(&root)?;
+            Some((layer.rect, self.screen_of(&layer.output)?.rect))
+        };
+        let Some((content, screen)) = window().or_else(layer) else {
             return;
         };
-        let content = placed.content();
         // Relative to the parent, like the rules.
-        let mut target = self.output_geometry();
+        let mut target = Rectangle::new((screen.x, screen.y).into(), (screen.w, screen.h).into());
         target.loc -= get_popup_toplevel_coords(&kind);
         target.loc -= Point::from((content.x, content.y));
         popup.with_pending_state(|state| {

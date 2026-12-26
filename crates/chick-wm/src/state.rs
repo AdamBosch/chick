@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use chick_common::theme::Theme;
 use smithay::backend::renderer::element::solid::SolidColorBuffer;
@@ -16,64 +16,39 @@ use smithay::input::pointer::{CursorImageStatus, MotionEvent};
 use smithay::input::{Seat, SeatState};
 use smithay::output::Output;
 use smithay::reexports::calloop::generic::Generic;
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::reexports::calloop::{
-    EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
-};
+use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as WindowState;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
 use smithay::utils::{Clock, IsAlive, Logical, Monotonic, Point, Rectangle, SERIAL_COUNTER};
 use smithay::wayland::compositor::{get_parent, with_states};
 use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::shell::wlr_layer::Layer as Level;
 use smithay::wayland::shell::xdg::{
     SurfaceCachedState, ToplevelStateSet, ToplevelSurface, XdgToplevelSurfaceData,
 };
 use smithay::wayland::socket::ListeningSocketSource;
 
-use crate::backend::winit::Backend;
+use crate::backend::Backend;
 use crate::config::Config;
 use crate::input::binds::Binds;
 use crate::input::drag::Drag;
 use crate::input::pressed::Pressed;
-use crate::layout::{Direction, Full, Mode as WindowMode, Options, Place, Rect, Workspaces};
+use crate::layout::{
+    Direction, Full, Mode as WindowMode, Options, Place, Rect, Workspaces, confine,
+};
+use crate::protocols::layer_shell::{Layer, visible_on};
 use crate::protocols::{ClientState, Protocols};
+use crate::screen::{Placed, Screen, describe, windows_on};
 use chick_ipc::{Action, LayoutTarget, Step, Toward, WorkspaceTarget};
 
-/// How long to wait before a client may draw again, if nothing on the screen
-/// changed and so nothing else sets the pace.
-const FRAME: Duration = Duration::from_millis(16);
+/// A surface, and where it starts.
+type Found = (WlSurface, Point<f64, Logical>);
 
-/// A window on the workspace that is shown.
-pub struct Placed {
-    pub window: Window,
-    /// Includes the border.
-    pub rect: Rect,
-    pub mode: WindowMode,
-    /// Whether any of it is on the screen.
-    pub visible: bool,
-    pub border_width: i32,
-    /// Top, bottom, left, right.
-    pub border: [SolidColorBuffer; 4],
-}
-
-impl Placed {
-    /// Where the content of the window goes.
-    pub fn content(&self) -> Rect {
-        let content = self.rect.shrink(self.border_width, self.border_width);
-        if self.mode == WindowMode::Full(Full::Fullscreen) {
-            // It can refuse to be that large.
-            let size = self.window.geometry().size;
-            return content.centered((size.w.min(content.w), size.h.min(content.h)));
-        }
-        content
-    }
-
-    /// Where its main surface starts, which can have a shadow around the content.
-    pub fn origin(&self) -> Point<i32, Logical> {
-        let content = self.content();
-        Point::from((content.x, content.y)) - self.window.geometry().loc
-    }
+/// What a surface belongs to.
+enum Owner<'a> {
+    Window(&'a Placed),
+    Layer(&'a Layer),
 }
 
 pub struct State {
@@ -83,7 +58,7 @@ pub struct State {
     socket: OsString,
     children: Vec<Child>,
     pub clock: Clock<Monotonic>,
-    started: Instant,
+    pub started: Instant,
 
     pub config: Config,
     pub theme: Theme,
@@ -91,15 +66,18 @@ pub struct State {
     pub binds: Binds,
 
     pub backend: Backend,
-    pub output: Output,
     pub protocols: Protocols,
     pub popups: PopupManager,
 
     pub workspaces: Workspaces<Window>,
     /// Windows that have nothing to show yet.
     pub unmapped: Vec<Window>,
-    /// The windows of the active workspace, from front to back.
-    pub placed: Vec<Placed>,
+    /// Bars, wallpapers and so on. Newer ones are in front of older ones.
+    pub layers: Vec<Layer>,
+    /// The layer that was clicked last, if no window got the focus since.
+    pub clicked_layer: Option<WlSurface>,
+    /// The outputs in use. There can be none for a while.
+    pub screens: Vec<Screen>,
 
     pub seat_state: SeatState<State>,
     pub seat: Seat<State>,
@@ -107,9 +85,9 @@ pub struct State {
     pub drag: Option<Drag>,
     /// The window under the pointer when it last moved.
     pub hovered: Option<Window>,
+    /// The output the pointer was on when it last moved.
+    pub pointer_output: Option<Output>,
     pub cursor: CursorImageStatus,
-    /// Set while clients wait for [`FRAME`] to pass.
-    frame_timer: Option<RegistrationToken>,
 }
 
 impl State {
@@ -124,8 +102,6 @@ impl State {
         let loop_handle = event_loop.handle();
         let socket = listen(display, &loop_handle)?;
 
-        let output = backend.create_output();
-        output.create_global::<Self>(&handle);
         let protocols = Protocols::new(&handle, &mut backend);
 
         let mut seat_state = SeatState::new();
@@ -143,6 +119,7 @@ impl State {
         seat.add_pointer();
 
         let options = config.options();
+        let (layouts, homes) = (config.workspace_layouts(), config.workspace_homes());
         Ok(Self {
             display: handle,
             loop_handle,
@@ -151,25 +128,25 @@ impl State {
             children: Vec::new(),
             clock: Clock::new(),
             started: Instant::now(),
-            workspaces: Workspaces::new(&config.workspace_layouts(), &options),
-            // The only backend so far runs in a window.
-            binds: config.binds(true),
+            workspaces: Workspaces::new(&layouts, &homes, &options),
+            binds: config.binds(backend.is_nested()),
             options,
             config,
             theme,
             backend,
-            output,
             protocols,
             popups: PopupManager::default(),
             unmapped: Vec::new(),
-            placed: Vec::new(),
+            layers: Vec::new(),
+            clicked_layer: None,
+            screens: Vec::new(),
+            pointer_output: None,
             seat_state,
             seat,
             pressed: Pressed::default(),
             drag: None,
             hovered: None,
             cursor: CursorImageStatus::default_named(),
-            frame_timer: None,
         })
     }
 
@@ -200,9 +177,17 @@ impl State {
         }
     }
 
+    /// What is left for windows on the output with the focus, from its corner.
+    pub fn area(&self) -> Rect {
+        let screen = self.focused_screen();
+        // Nothing is shown without an output, but actions still work.
+        screen.map_or(Rect::new(0, 0, 1280, 720), |screen| screen.area)
+    }
+
     pub fn run(&mut self, action: Action) {
         tracing::debug!("action: {action}");
         let area = self.area();
+        let before = self.workspaces.focused_output().map(str::to_owned);
         match action {
             Action::Spawn(command) => {
                 self.start(OsStr::new("sh"), &["-c", &command]);
@@ -269,14 +254,70 @@ impl State {
             }
             Action::ToggleFullscreen => self.workspaces.active_mut().toggle_full(Full::Fullscreen),
             Action::ToggleMaximized => self.workspaces.active_mut().toggle_full(Full::Maximized),
-            Action::FocusOutput(_)
-            | Action::MoveToOutput(_)
-            | Action::ToggleScratchpad(_)
+            Action::FocusOutput(target) => {
+                let Some(screen) = self.screen_toward(&target) else {
+                    return tracing::warn!("{}", describe(&target));
+                };
+                let name = screen.output.name();
+                self.workspaces.focus_output(&name);
+            }
+            Action::MoveToOutput(target) => {
+                let Some(screen) = self.screen_toward(&target) else {
+                    return tracing::warn!("{}", describe(&target));
+                };
+                let name = screen.output.name();
+                if let Some(window) = self.workspaces.active().focused().cloned() {
+                    self.workspaces
+                        .move_to_output(&window, &name, &self.options);
+                }
+            }
+            Action::ToggleScratchpad(_)
             | Action::MoveToScratchpad
             | Action::Mode(_)
             | Action::Reload => return tracing::warn!("`{action}` is not supported yet"),
         }
+        // The rest is about windows.
+        self.clicked_layer = None;
         self.arrange();
+        if self.workspaces.focused_output() != before.as_deref() {
+            self.follow_focus();
+        }
+    }
+
+    /// Moves the pointer to the output with the focus, if it is on another one.
+    fn follow_focus(&mut self) {
+        let (Some(pointer), Some(screen)) = (self.seat.get_pointer(), self.focused_screen()) else {
+            return;
+        };
+        let position = pointer.current_location();
+        if self.drag.is_some() || screen.rect.contains(position.x, position.y) {
+            return;
+        }
+        let focused = self.workspaces.active().focused();
+        let mut placed = screen.placed.iter();
+        let placed = placed.find(|placed| Some(&placed.window) == focused);
+        let target = placed.map_or(screen.rect, |placed| placed.rect);
+        self.warp_pointer(target.center());
+    }
+
+    /// Puts the pointer somewhere else, without changing the focus.
+    pub fn warp_pointer(&mut self, target: (f64, f64)) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let rects: Vec<Rect> = self.screens.iter().map(|screen| screen.rect).collect();
+        let location = confine(&rects, target, target).into();
+        let event = MotionEvent {
+            location,
+            serial: SERIAL_COUNTER.next_serial(),
+            time: self.clock.now().as_millis(),
+        };
+        let under = self.surface_under(location);
+        pointer.motion(self, under, &event);
+        pointer.frame(self);
+        self.pointer_output = self.screen_at(location).map(|s| s.output.clone());
+        self.hovered = self.placed_under(location).map(|p| p.window.clone());
+        self.backend.queue_redraw();
     }
 
     fn workspace_index(&self, target: WorkspaceTarget) -> usize {
@@ -285,19 +326,6 @@ impl State {
             WorkspaceTarget::Step(step) => self.workspaces.step_index(step == Step::Next),
             WorkspaceTarget::Last => self.workspaces.last_index(),
         }
-    }
-
-    /// The space for windows.
-    pub fn area(&self) -> Rect {
-        let size = self.output_geometry().size;
-        Rect::new(0, 0, size.w, size.h)
-    }
-
-    pub fn output_geometry(&self) -> Rectangle<i32, Logical> {
-        let scale = self.output.current_scale().fractional_scale();
-        let mode = self.output.current_mode();
-        let size = mode.map(|mode| mode.size).unwrap_or_default();
-        Rectangle::from_size(size.to_f64().to_logical(scale).to_i32_round())
     }
 
     fn border_width(&self) -> i32 {
@@ -323,22 +351,79 @@ impl State {
     /// Puts windows in their place, and gives the right one the focus. To be
     /// called whenever windows, workspaces or the screen change.
     pub fn arrange(&mut self) {
-        let area = self.area();
-        let workspace = self.workspaces.active_mut();
-        let dragged = self.drag.as_ref().map(|drag| &drag.window);
-        let dragged = dragged.map(|window| workspace.mode(window));
-        if matches!(dragged, Some(None | Some(WindowMode::Full(_)))) {
-            // It closed, or is on another workspace now.
-            self.end_drag();
+        self.arrange_layers();
+        if let Some(drag) = &self.drag {
+            let window = &drag.window;
+            let shown = self.workspaces.output_with(window).is_some();
+            let mode = self.workspaces.of_mut(window).and_then(|w| w.mode(window));
+            if !shown || matches!(mode, None | Some(WindowMode::Full(_))) {
+                // It closed, or is on another workspace now.
+                self.end_drag();
+            }
         }
-        let workspace = self.workspaces.active_mut();
+
+        let mut old: Vec<Placed> = Vec::new();
+        for screen in &mut self.screens {
+            old.append(&mut screen.placed);
+        }
+        for index in 0..self.screens.len() {
+            let placed = self.arrange_screen(index, &mut old);
+            self.screens[index].placed = placed;
+        }
+        for Placed { window, .. } in old {
+            if window.alive() {
+                for screen in &self.screens {
+                    window.output_leave(&screen.output);
+                }
+                self.deactivate(&window);
+            }
+        }
+
+        let shown = self.focused_screen().is_some();
+        let focused = self.workspaces.active().focused().filter(|_| shown);
+        let window = focused.and_then(|window| window.wl_surface().map(|s| s.into_owned()));
+        let layer = self.layer_with_keyboard();
+        let surface = layer.map(|layer| layer.wl_surface().clone()).or(window);
+        if let Some(keyboard) = self.seat.get_keyboard()
+            && keyboard.current_focus() != surface
+        {
+            keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        }
+        let statuses = self.workspaces.statuses();
+        let outputs: Vec<Output> = self.screens.iter().map(|s| s.output.clone()).collect();
+        self.protocols
+            .workspaces
+            .update(&self.display, &outputs, statuses);
+        // For when there is no bar.
+        let number = self.workspaces.active_index() + 1;
+        let layout = self.workspaces.active().kind();
+        self.backend
+            .set_title(format!("chick-wm: workspace {number}, {layout}"));
+        self.backend.queue_redraw();
+    }
+
+    /// Places the windows of one output. Takes the ones it had before from `old`.
+    fn arrange_screen(&mut self, index: usize, old: &mut Vec<Placed>) -> Vec<Placed> {
+        let Screen {
+            output, rect, area, ..
+        } = &self.screens[index];
+        let (output, screen, area) = (output.name(), *rect, *area);
+        let Some((workspace, current)) = self.workspaces.on_mut(&output) else {
+            return Vec::new();
+        };
         workspace.scroll_to_focus(area, &self.options);
         let mut places = workspace.arrange(area, &self.options);
-        let focused = workspace.focused().cloned();
-        self.lift_tile(&mut places);
+        let focused = workspace.focused().filter(|_| current).cloned();
+        let lifted = self.lift_tile(&mut places);
 
-        let mut old = std::mem::take(&mut self.placed);
-        for place in places {
+        let mut all = Vec::with_capacity(places.len());
+        for mut place in places {
+            place.rect = place.rect.moved_by(screen);
+            if place.mode == WindowMode::Full(Full::Fullscreen) {
+                // It covers the bar too.
+                place.rect = screen;
+                place.wanted = Some((screen.w, screen.h));
+            }
             let Place { rect, mode, .. } = place;
             // Reusing the borders tells the renderer which ones changed.
             let known = old.iter().position(|placed| placed.window == place.window);
@@ -348,61 +433,47 @@ impl State {
                 _ => self.border_width(),
             };
             let is_focused = focused.as_ref() == Some(&place.window);
-            let visible = !place.hidden && area.overlaps(rect);
-            self.configure(&place, is_focused, visible);
-            let placed = Placed {
+            let loose = mode == WindowMode::Floating || lifted.as_ref() == Some(&place.window);
+            let is_on = |other: &Screen| {
+                !place.hidden && other.rect.overlaps(rect) && (loose || other.rect == screen)
+            };
+            let visible = self.screens.iter().any(is_on);
+            self.configure(&place, area, is_focused, visible);
+            for other in &self.screens {
+                if is_on(other) {
+                    let overlap = Rectangle::new(
+                        (other.rect.x - rect.x, other.rect.y - rect.y).into(),
+                        (other.rect.w, other.rect.h).into(),
+                    );
+                    place.window.output_enter(&other.output, overlap);
+                } else {
+                    place.window.output_leave(&other.output);
+                }
+            }
+            all.push(Placed {
                 border: self.borders(border.unwrap_or_default(), rect, border_width, is_focused),
                 border_width,
                 window: place.window,
                 rect,
                 mode,
                 visible,
-            };
-            if visible {
-                let overlap = Rectangle::new(
-                    (area.x - rect.x, area.y - rect.y).into(),
-                    (area.w, area.h).into(),
-                );
-                placed.window.output_enter(&self.output, overlap);
-            } else {
-                placed.window.output_leave(&self.output);
-            }
-            self.placed.push(placed);
+                loose,
+            });
         }
-        for Placed { window, .. } in old {
-            if window.alive() {
-                window.output_leave(&self.output);
-                self.deactivate(&window);
-            }
-        }
-
-        let surface = focused.and_then(|window| window.wl_surface().map(|s| s.into_owned()));
-        if let Some(keyboard) = self.seat.get_keyboard()
-            && keyboard.current_focus() != surface
-        {
-            keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
-        }
-        // The only place to show this without a bar.
-        let number = self.workspaces.active_index() + 1;
-        let layout = self.workspaces.active().kind();
-        self.backend
-            .set_title(format!("chick-wm: workspace {number}, {layout}"));
-        self.backend.queue_redraw();
+        all
     }
 
     /// A tile that is being moved follows the pointer, in front of the others.
-    fn lift_tile(&self, places: &mut Vec<Place<Window>>) {
-        let (Some(drag), Some(pointer)) = (&self.drag, self.seat.get_pointer()) else {
-            return;
-        };
-        let offset = drag.tile_offset(pointer.current_location());
-        let index = places.iter().position(|p| p.window == drag.window);
-        if let (Some((x, y)), Some(index)) = (offset, index) {
-            let mut place = places.remove(index);
-            place.rect.x += x;
-            place.rect.y += y;
-            places.insert(0, place);
-        }
+    fn lift_tile(&self, places: &mut Vec<Place<Window>>) -> Option<Window> {
+        let drag = self.drag.as_ref()?;
+        let pointer = self.seat.get_pointer()?;
+        let (x, y) = drag.tile_offset(pointer.current_location())?;
+        let index = places.iter().position(|p| p.window == drag.window)?;
+        let mut place = places.remove(index);
+        place.rect.x += x;
+        place.rect.y += y;
+        places.insert(0, place);
+        Some(drag.window.clone())
     }
 
     fn borders(
@@ -428,7 +499,7 @@ impl State {
     }
 
     /// Tells a window how to look. Sends nothing if it knows already.
-    fn configure(&self, place: &Place<Window>, focused: bool, visible: bool) {
+    fn configure(&self, place: &Place<Window>, area: Rect, focused: bool, visible: bool) {
         let window = &place.window;
         let Some(toplevel) = window.toplevel() else {
             return;
@@ -438,7 +509,6 @@ impl State {
             _ => 2 * self.border_width(),
         };
         let content = |(w, h): (i32, i32)| ((w - border).max(1), (h - border).max(1));
-        let area = self.area();
         let tiled = place.mode == WindowMode::Tiled;
         let resizing = self.drag.as_ref().is_some_and(|drag| drag.resizes(window));
         toplevel.with_pending_state(|state| {
@@ -471,7 +541,7 @@ impl State {
     }
 
     /// Tells a window that it cannot be seen any more.
-    fn deactivate(&self, window: &Window) {
+    pub fn deactivate(&self, window: &Window) {
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_pending_state(|state| {
                 set(&mut state.states, WindowState::Activated, false);
@@ -488,11 +558,12 @@ impl State {
     pub fn configure_new(&self, window: &Window) {
         let area = self.area();
         let place = if wants_fullscreen(window) {
+            let screen = self.focused_screen().map_or(area, |screen| screen.rect);
             Place {
                 window: window.clone(),
-                rect: area,
+                rect: screen,
                 mode: WindowMode::Full(Full::Fullscreen),
-                wanted: Some((area.w, area.h)),
+                wanted: Some((screen.w, screen.h)),
                 hidden: false,
             }
         } else if wants_to_float(window) {
@@ -514,7 +585,7 @@ impl State {
                 hidden: false,
             }
         };
-        self.configure(&place, true, true);
+        self.configure(&place, area, true, true);
         if let Some(toplevel) = window.toplevel() {
             toplevel.send_configure();
         }
@@ -529,16 +600,23 @@ impl State {
 
     pub fn map(&mut self, window: Window) {
         self.unmapped.retain(|other| *other != window);
+        self.clicked_layer = None;
         let fullscreen = wants_fullscreen(&window);
         if wants_to_float(&window) {
-            let area = self.area();
             let parent = window.toplevel().and_then(|toplevel| toplevel.parent());
             let parent = parent.and_then(|parent| self.window_of(&parent));
-            let parent = self
-                .placed
-                .iter()
-                .find(|p| Some(&p.window) == parent.as_ref());
-            let within = parent.filter(|p| p.visible).map_or(area, |p| p.rect);
+            let screen = parent.as_ref().and_then(|parent| self.screen_with(parent));
+            // It opens next to its parent, on whatever output that is.
+            let within = screen.and_then(|screen| {
+                let mut placed = screen.placed.iter();
+                let placed = placed.find(|p| p.visible && Some(&p.window) == parent.as_ref())?;
+                Some((screen.output.name(), placed.rect.relative_to(screen.rect)))
+            });
+            if let Some((output, _)) = &within {
+                self.workspaces.focus_output(output);
+            }
+            let area = self.area();
+            let within = within.map_or(area, |(_, rect)| rect);
             // It had no chance yet to take the size of a normal window.
             let size = match fullscreen {
                 true => (area.w * 3 / 4, area.h * 3 / 4),
@@ -608,27 +686,71 @@ impl State {
         &self,
         position: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        // Popups can be over other windows.
-        let popups = self.placed.iter().filter(|placed| placed.visible);
-        let popups = popups.map(|placed| (placed, WindowSurfaceType::POPUP));
-        let window = self.placed_under(position).filter(|placed| {
-            let content = placed.content();
-            content.contains(position.x, position.y)
-        });
-        let window = window.map(|placed| (placed, WindowSurfaceType::TOPLEVEL));
-        popups.chain(window).find_map(|(placed, kind)| {
+        self.under(position)?.0
+    }
+
+    /// The window at this position, if nothing else is in front of it.
+    pub fn placed_under(&self, position: Point<f64, Logical>) -> Option<&Placed> {
+        match self.under(position)?.1 {
+            Owner::Window(placed) => Some(placed),
+            Owner::Layer(_) => None,
+        }
+    }
+
+    pub fn layer_under(&self, position: Point<f64, Logical>) -> Option<&Layer> {
+        match self.under(position)?.1 {
+            Owner::Layer(layer) => Some(layer),
+            Owner::Window(_) => None,
+        }
+    }
+
+    /// What is at this position. The border of a window has no surface. The order
+    /// is the same as in [`crate::render::Scene`].
+    fn under(&self, position: Point<f64, Logical>) -> Option<(Option<Found>, Owner<'_>)> {
+        let screen = self.screen_at(position)?;
+        let fullscreen = screen.has_fullscreen();
+        let layer = |layer: &Layer, kind| {
+            let origin = Point::from((layer.rect.x, layer.rect.y));
+            let kind = kind | WindowSurfaceType::SUBSURFACE;
+            let found = layer
+                .surface
+                .surface_under(position - origin.to_f64(), kind);
+            found.map(|(surface, location)| (surface, (location + origin).to_f64()))
+        };
+        let on = |level, kind| {
+            let mut layers = visible_on(&self.layers, &screen.output, level, fullscreen);
+            layers.find_map(|l| layer(l, kind).map(|found| (Some(found), Owner::Layer(l))))
+        };
+        let window = |placed: &Placed, kind| {
             let origin = placed.origin();
             let kind = kind | WindowSurfaceType::SUBSURFACE;
             let found = placed
                 .window
                 .surface_under(position - origin.to_f64(), kind);
             found.map(|(surface, location)| (surface, (location + origin).to_f64()))
-        })
-    }
-
-    pub fn placed_under(&self, position: Point<f64, Logical>) -> Option<&Placed> {
-        let mut visible = self.placed.iter().filter(|placed| placed.visible);
-        visible.find(|placed| placed.rect.contains(position.x, position.y))
+        };
+        let visible = || windows_on(&self.screens, screen);
+        let popup = || {
+            let popup =
+                |p| window(p, WindowSurfaceType::POPUP).map(|f| (Some(f), Owner::Window(p)));
+            visible().find_map(popup)
+        };
+        let content = || {
+            let placed = visible().find(|p| p.rect.contains(position.x, position.y))?;
+            let inside = placed.content().contains(position.x, position.y);
+            let found = inside.then(|| window(placed, WindowSurfaceType::TOPLEVEL));
+            Some((found.flatten(), Owner::Window(placed)))
+        };
+        const POPUP: WindowSurfaceType = WindowSurfaceType::POPUP;
+        const TOPLEVEL: WindowSurfaceType = WindowSurfaceType::TOPLEVEL;
+        on(Level::Overlay, POPUP)
+            .or_else(|| on(Level::Overlay, TOPLEVEL))
+            .or_else(|| on(Level::Top, POPUP))
+            .or_else(popup)
+            .or_else(|| on(Level::Top, TOPLEVEL))
+            .or_else(content)
+            .or_else(|| on(Level::Bottom, POPUP | TOPLEVEL))
+            .or_else(|| on(Level::Background, POPUP | TOPLEVEL))
     }
 
     pub fn set_cursor(&mut self, cursor: CursorImageStatus) {
@@ -657,50 +779,6 @@ impl State {
         };
         pointer.motion(self, under, &event);
         pointer.frame(self);
-    }
-
-    /// Lets the visible windows draw again.
-    pub fn send_frames(&mut self) {
-        let time = self.started.elapsed();
-        for Placed {
-            window, visible, ..
-        } in &self.placed
-        {
-            if *visible {
-                window.send_frame(&self.output, time, Some(Duration::ZERO), |_, _| {
-                    Some(self.output.clone())
-                });
-            }
-        }
-        if let CursorImageStatus::Surface(surface) = &self.cursor {
-            smithay::desktop::utils::send_frames_surface_tree(
-                surface,
-                &self.output,
-                time,
-                Some(Duration::ZERO),
-                |_, _| Some(self.output.clone()),
-            );
-        }
-    }
-
-    /// Like [`Self::send_frames`], a bit later.
-    pub fn send_frames_soon(&mut self) {
-        if self.frame_timer.is_some() {
-            return;
-        }
-        let timer = Timer::from_duration(FRAME);
-        let result = self.loop_handle.insert_source(timer, |_, (), state| {
-            state.frame_timer = None;
-            state.send_frames();
-            TimeoutAction::Drop
-        });
-        match result {
-            Ok(token) => self.frame_timer = Some(token),
-            Err(error) => {
-                tracing::warn!("cannot set a timer: {error}");
-                self.send_frames();
-            }
-        }
     }
 }
 
@@ -749,7 +827,7 @@ fn answer(toplevel: &ToplevelSurface) -> Option<(bool, bool)> {
     })
 }
 
-fn direction(toward: Toward) -> Result<Direction, Step> {
+pub fn direction(toward: Toward) -> Result<Direction, Step> {
     match toward {
         Toward::Left => Ok(Direction::Left),
         Toward::Right => Ok(Direction::Right),

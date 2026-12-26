@@ -122,12 +122,7 @@ impl State {
     ) {
         self.focus(&window, true);
         let workspace = self.workspaces.active();
-        let Some(rect) = self
-            .placed
-            .iter()
-            .find(|p| p.window == window)
-            .map(|p| p.rect)
-        else {
+        let Some(rect) = self.placed().find(|p| p.window == window).map(|p| p.rect) else {
             return;
         };
         let (kind, icon) = match (request, workspace.mode(&window)) {
@@ -171,14 +166,30 @@ impl State {
 
     /// The pointer moved during a drag.
     pub(super) fn drag_motion(&mut self) {
-        let area = self.area();
-        let (Some(drag), Some(pointer)) = (&self.drag, self.seat.get_pointer()) else {
+        let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let (x, y) = drag.distance(pointer.current_location());
-        let workspace = self.workspaces.active_mut();
+        let location = pointer.current_location();
+        if let Some(drag) = &self.drag
+            && matches!(drag.kind, Kind::Move(_))
+        {
+            let window = drag.window.clone();
+            self.bring_to(&window, location);
+        }
+        let Some(drag) = &self.drag else {
+            return;
+        };
+        let Some(screen) = self.screen_with(&drag.window) else {
+            return self.end_drag();
+        };
+        let (area, corner) = (screen.area, screen.rect);
+        let (x, y) = drag.distance(location);
+        let Some(workspace) = self.workspaces.of_mut(&drag.window) else {
+            return self.end_drag();
+        };
         let possible = match &drag.kind {
             Kind::Move(from) => {
+                let from = from.relative_to(corner);
                 workspace.move_float(&drag.window, from.x + x, from.y + y, area);
                 true
             }
@@ -197,6 +208,20 @@ impl State {
         self.arrange();
     }
 
+    /// Moves a window to the output at this position. Returns whether it was on
+    /// another one.
+    fn bring_to(&mut self, window: &Window, location: Point<f64, Logical>) -> bool {
+        let Some(target) = self.screen_at(location) else {
+            return false;
+        };
+        let name = target.output.name();
+        if self.workspaces.output_with(window) == Some(&name) {
+            return false;
+        }
+        self.workspaces.move_to_output(window, &name, &self.options);
+        true
+    }
+
     fn drop_window(&mut self) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
@@ -205,14 +230,21 @@ impl State {
             && matches!(drag.kind, Kind::MoveTile)
         {
             let position = pointer.current_location();
-            let mut below = self.placed.iter().filter(|placed| {
-                placed.mode == Mode::Tiled
-                    && placed.window != drag.window
-                    && placed.rect.contains(position.x, position.y)
-            });
-            if let Some(placed) = below.next() {
-                let workspace = self.workspaces.active_mut();
-                workspace.swap(&drag.window, &placed.window);
+            let window = drag.window.clone();
+            if !self.bring_to(&window, position) {
+                let below = self.screen_at(position).and_then(|screen| {
+                    let mut placed = screen.placed.iter();
+                    placed.find(|placed| {
+                        placed.mode == Mode::Tiled
+                            && placed.window != window
+                            && placed.rect.contains(position.x, position.y)
+                    })
+                });
+                if let Some(below) = below.map(|placed| placed.window.clone())
+                    && let Some(workspace) = self.workspaces.of_mut(&window)
+                {
+                    workspace.swap(&window, &below);
+                }
             }
         }
         self.end_drag();

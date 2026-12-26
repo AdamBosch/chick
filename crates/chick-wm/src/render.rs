@@ -2,21 +2,26 @@
 
 use chick_common::theme::Color;
 use smithay::backend::renderer::Color32F;
-use smithay::backend::renderer::element::Kind;
+use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::surface::{
     WaylandSurfaceRenderElement, render_elements_from_surface_tree,
 };
 use smithay::backend::renderer::element::utils::CropRenderElement;
+use smithay::backend::renderer::element::{Element as _, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::PopupManager;
 use smithay::input::pointer::{CursorImageStatus, CursorImageSurfaceData};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::shell::wlr_layer::Layer as Level;
 
+use crate::cursor::CursorPicture;
 use crate::layout::Rect;
-use crate::state::Placed;
+use crate::protocols::layer_shell::{Layer, visible_on};
+use crate::screen::{Placed, Screen, windows_on};
 
 type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
 
@@ -24,7 +29,8 @@ smithay::backend::renderer::element::render_elements! {
     pub Element<=GlesRenderer>;
     Surface = Surface,
     Cropped = CropRenderElement<Surface>,
-    Solid = SolidColorRenderElement,
+    Border = CropRenderElement<SolidColorRenderElement>,
+    Picture = MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
 /// The renderer wants colours multiplied by their alpha.
@@ -39,72 +45,179 @@ pub fn color(color: Color) -> Color32F {
     )
 }
 
-/// The parts of the state that can be seen.
+/// What can be seen on one output.
 pub struct Scene<'a> {
-    pub scale: Scale<f64>,
-    pub placed: &'a [Placed],
+    pub screens: &'a [Screen],
+    pub screen: &'a Screen,
+    pub layers: &'a [Layer],
     pub cursor: &'a CursorImageStatus,
+    /// The picture for a cursor that no client draws, if the backend does not
+    /// show it in another way.
+    pub named_cursor: Option<&'a CursorPicture>,
     pub pointer: Point<f64, Logical>,
+    /// The part of the picture that belongs to this output.
+    pub region: Rectangle<i32, Physical>,
 }
 
 impl Scene<'_> {
+    fn scale(&self) -> Scale<f64> {
+        let scale = self.screen.output.current_scale();
+        scale.fractional_scale().into()
+    }
+
     /// From front to back.
     pub fn elements(&self, renderer: &mut GlesRenderer) -> Vec<Element> {
-        let visible = || self.placed.iter().filter(|placed| placed.visible);
+        let fullscreen = self.screen.has_fullscreen();
+        let layers = |level| visible_on(self.layers, &self.screen.output, level, fullscreen);
+        let windows = || windows_on(self.screens, self.screen);
 
         let mut elements = self.cursor_elements(renderer);
-        // A menu can be larger than its window, and is on top of all of them.
-        for placed in visible() {
-            self.popup_elements(placed, renderer, &mut elements);
+        for layer in layers(Level::Overlay) {
+            self.popup_elements(layer.wl_surface(), layer.rect, renderer, &mut elements);
         }
-        for placed in visible() {
+        for layer in layers(Level::Overlay) {
+            self.layer_elements(layer, renderer, &mut elements);
+        }
+        for layer in layers(Level::Top) {
+            self.popup_elements(layer.wl_surface(), layer.rect, renderer, &mut elements);
+        }
+        // A menu can be larger than its window, and is on top of all of them.
+        for placed in windows() {
+            if let Some(surface) = placed.window.wl_surface() {
+                self.popup_elements(&surface, placed.content(), renderer, &mut elements);
+            }
+        }
+        for layer in layers(Level::Top) {
+            self.layer_elements(layer, renderer, &mut elements);
+        }
+        for placed in windows() {
             self.window_elements(placed, renderer, &mut elements);
+        }
+        let below = || layers(Level::Bottom).chain(layers(Level::Background));
+        for layer in below() {
+            self.popup_elements(layer.wl_surface(), layer.rect, renderer, &mut elements);
+        }
+        for layer in below() {
+            self.layer_elements(layer, renderer, &mut elements);
         }
         elements
     }
 
-    /// Only for cursors drawn by a client. The backend shows the others.
-    fn cursor_elements(&self, renderer: &mut GlesRenderer) -> Vec<Element> {
-        let CursorImageStatus::Surface(surface) = self.cursor else {
-            return Vec::new();
-        };
-        let hotspot = with_states(surface, |states| {
-            let data = states.data_map.get::<CursorImageSurfaceData>();
-            data.and_then(|data| data.lock().ok().map(|data| data.hotspot))
-        });
-        let location = self.pointer - hotspot.unwrap_or_default().to_f64();
-        let location = location.to_physical(self.scale).to_i32_round();
-        render_elements_from_surface_tree(
+    /// Where something is in the picture.
+    fn locate(&self, position: Point<i32, Logical>) -> Point<i32, Physical> {
+        let corner = Point::from((self.screen.rect.x, self.screen.rect.y));
+        (position - corner).to_physical_precise_round(self.scale()) + self.region.loc
+    }
+
+    fn locate_rect(&self, rect: Rect) -> Rectangle<i32, Physical> {
+        let start = self.locate((rect.x, rect.y).into());
+        let end = self.locate((rect.x + rect.w, rect.y + rect.h).into());
+        Rectangle::from_extremities(start, end)
+    }
+
+    /// Adds a surface and what belongs to it, without the parts outside of `crop`.
+    fn surface_elements(
+        &self,
+        surface: &WlSurface,
+        location: Point<i32, Physical>,
+        kind: Kind,
+        crop: Rectangle<i32, Physical>,
+        renderer: &mut GlesRenderer,
+        elements: &mut Vec<Element>,
+    ) {
+        let scale = self.scale();
+        let surfaces: Vec<Surface> =
+            render_elements_from_surface_tree(renderer, surface, location, scale, 1.0, kind);
+        for surface in surfaces {
+            if crop.contains_rect(surface.geometry(scale)) {
+                elements.push(surface.into());
+            } else if let Some(part) = CropRenderElement::from_element(surface, scale, crop) {
+                elements.push(part.into());
+            }
+        }
+    }
+
+    fn layer_elements(
+        &self,
+        layer: &Layer,
+        renderer: &mut GlesRenderer,
+        elements: &mut Vec<Element>,
+    ) {
+        self.surface_elements(
+            layer.wl_surface(),
+            self.locate((layer.rect.x, layer.rect.y).into()),
+            Kind::Unspecified,
+            self.region,
             renderer,
-            surface,
-            location,
-            self.scale,
-            1.0,
-            Kind::Cursor,
-        )
+            elements,
+        );
+    }
+
+    fn cursor_elements(&self, renderer: &mut GlesRenderer) -> Vec<Element> {
+        let mut elements = Vec::new();
+        let corner = Point::<i32, Logical>::from((self.screen.rect.x, self.screen.rect.y));
+        let locate = |hotspot: Point<f64, Logical>| {
+            let position = self.pointer - corner.to_f64() - hotspot;
+            position.to_physical(self.scale()) + self.region.loc.to_f64()
+        };
+        match (self.cursor, self.named_cursor) {
+            (CursorImageStatus::Surface(surface), _) => {
+                let hotspot = with_states(surface, |states| {
+                    let data = states.data_map.get::<CursorImageSurfaceData>();
+                    data.and_then(|data| data.lock().ok().map(|data| data.hotspot))
+                });
+                let location = locate(hotspot.unwrap_or_default().to_f64()).to_i32_round();
+                self.surface_elements(
+                    surface,
+                    location,
+                    Kind::Cursor,
+                    self.region,
+                    renderer,
+                    &mut elements,
+                );
+            }
+            (CursorImageStatus::Named(_), Some(picture)) => {
+                let element = MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    locate(picture.hotspot).to_i32_round::<i32>().to_f64(),
+                    &picture.buffer,
+                    None,
+                    None,
+                    None,
+                    Kind::Cursor,
+                );
+                match element {
+                    Ok(element) => {
+                        if self.region.overlaps(element.geometry(self.scale())) {
+                            elements.push(element.into());
+                        }
+                    }
+                    Err(error) => tracing::warn!("cannot draw the cursor: {error}"),
+                }
+            }
+            _ => {}
+        }
+        elements
     }
 
     fn popup_elements(
         &self,
-        placed: &Placed,
+        surface: &WlSurface,
+        content: Rect,
         renderer: &mut GlesRenderer,
         elements: &mut Vec<Element>,
     ) {
-        let Some(surface) = placed.window.wl_surface() else {
-            return;
-        };
-        let content = placed.content();
-        for (popup, offset) in PopupManager::popups_for_surface(&surface) {
+        for (popup, offset) in PopupManager::popups_for_surface(surface) {
             let location: Point<i32, Logical> =
                 Point::from((content.x, content.y)) + offset - popup.geometry().loc;
-            elements.extend(render_elements_from_surface_tree::<_, Element>(
-                renderer,
+            self.surface_elements(
                 popup.wl_surface(),
-                location.to_physical_precise_round(self.scale),
-                self.scale,
-                1.0,
+                self.locate(location),
                 Kind::Unspecified,
-            ));
+                self.region,
+                renderer,
+                elements,
+            );
         }
     }
 
@@ -118,22 +231,17 @@ impl Scene<'_> {
             return;
         };
         let content = placed.content();
-        let surfaces: Vec<Surface> = render_elements_from_surface_tree(
-            renderer,
-            &surface,
-            placed.origin().to_physical_precise_round(self.scale),
-            self.scale,
-            1.0,
-            Kind::Unspecified,
-        );
         // A window can be larger than it was told to be.
-        let crop = physical(content, self.scale);
-        elements.extend(
-            surfaces
-                .into_iter()
-                .filter_map(|surface| CropRenderElement::from_element(surface, self.scale, crop))
-                .map(Element::from),
-        );
+        if let Some(crop) = self.locate_rect(content).intersection(self.region) {
+            self.surface_elements(
+                &surface,
+                self.locate(placed.origin()),
+                Kind::Unspecified,
+                crop,
+                renderer,
+                elements,
+            );
+        }
 
         if placed.border_width == 0 {
             return;
@@ -145,22 +253,17 @@ impl Scene<'_> {
             (rect.x, content.y),
             (content.x + content.w, content.y),
         ];
+        let scale = self.scale();
         for (buffer, corner) in placed.border.iter().zip(corners) {
-            let location =
-                Point::<i32, Logical>::from(corner).to_physical_precise_round(self.scale);
             let element = SolidColorRenderElement::from_buffer(
                 buffer,
-                location,
-                self.scale,
+                self.locate(corner.into()),
+                scale,
                 1.0,
                 Kind::Unspecified,
             );
-            elements.push(element.into());
+            let part = CropRenderElement::from_element(element, scale, self.region);
+            elements.extend(part.map(Element::from));
         }
     }
-}
-
-fn physical(rect: Rect, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-    Rectangle::<i32, Logical>::new((rect.x, rect.y).into(), (rect.w, rect.h).into())
-        .to_physical_precise_round(scale)
 }

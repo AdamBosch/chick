@@ -2,10 +2,12 @@
 
 mod backend;
 mod config;
+mod cursor;
 mod input;
 mod layout;
 mod protocols;
 mod render;
+mod screen;
 mod state;
 
 use std::error::Error;
@@ -22,7 +24,8 @@ use crate::config::Config;
 use crate::state::State;
 
 const USAGE: &str = "\
-A Wayland compositor that tiles and scrolls. For now, it only runs in a window.
+A Wayland compositor that tiles and scrolls. Runs in a window if there is a desktop
+already, and otherwise on the virtual terminal it is started from.
 
 Usage: chick-wm [--config FILE] [COMMAND...]
 
@@ -107,18 +110,22 @@ fn run(config: Option<PathBuf>, command: &[OsString]) -> Result<(), Box<dyn Erro
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let mut display: Display<State> = Display::new()?;
-    let backend = backend::winit::init(&event_loop.handle())?;
+    let backend = backend::init(&event_loop.handle(), &config)?;
     let mut state = State::new(config, theme, &mut display, &event_loop, backend)?;
-    state.arrange();
+    state.find_outputs();
     if let [program, arguments @ ..] = command {
         state.start(program, arguments);
     }
+
+    // Nothing else may happen for a while, so the first picture cannot wait for it.
+    state.redraw();
 
     let mut failure = None;
     event_loop.run(None, &mut state, |state| {
         // Something happened. Handle what clients sent, then answer.
         let result = display.dispatch_clients(state).and_then(|_| {
             state.popups.cleanup();
+            state.redraw();
             display.flush_clients()
         });
         if let Err(error) = result {

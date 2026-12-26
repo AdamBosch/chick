@@ -1,23 +1,23 @@
 //! Runs in a window of another compositor, for development.
+//!
+//! To try several outputs, the window can be split into two. They are next to each
+//! other in it, whatever position they have.
 
 use std::error::Error;
 
-use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::allocator::format::FormatSet;
-use smithay::backend::egl::EGLDevice;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::{Color32F, Frame, ImportDma, Renderer};
+use smithay::backend::renderer::{Color32F, Frame, Renderer};
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::winit::dpi::LogicalSize;
 use smithay::reexports::winit::window::Window;
-use smithay::utils::{Physical, Size, Transform};
+use smithay::utils::{Physical, Rectangle, Size, Transform};
 
-use crate::layout::{Full, Mode};
 use crate::render::{Scene, color};
+use crate::screen::Screen;
 use crate::state::State;
 
 pub struct Backend {
@@ -50,30 +50,24 @@ fn tracker(size: Size<i32, Physical>, scale: f64) -> OutputDamageTracker {
     OutputDamageTracker::new(size, scale, Transform::Flipped180)
 }
 
-fn mode(size: Size<i32, Physical>) -> OutputMode {
-    OutputMode {
+/// Changes the size of an output.
+fn resize(output: &Output, size: Size<i32, Physical>, scale: f64) {
+    let mode = OutputMode {
         size,
         // The real one is unknown, and clients only take it as a hint.
         refresh: 60_000,
+    };
+    let old = output.current_mode();
+    output.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), None);
+    output.set_preferred(mode);
+    if let Some(old) = old.filter(|old| *old != mode) {
+        output.delete_mode(old);
     }
 }
 
 impl Backend {
-    pub fn create_output(&self) -> Output {
-        let output = Output::new(
-            "WINIT-1".to_owned(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "chick".to_owned(),
-                model: "window".to_owned(),
-            },
-        );
-        let mode = mode(self.graphics.window_size());
-        let scale = Scale::Fractional(self.graphics.scale_factor());
-        output.change_current_state(Some(mode), None, Some(scale), Some((0, 0).into()));
-        output.set_preferred(mode);
-        output
+    pub fn renderer(&mut self) -> &mut GlesRenderer {
+        self.graphics.renderer()
     }
 
     pub fn set_title(&mut self, title: String) {
@@ -88,26 +82,6 @@ impl Backend {
         self.graphics.window().request_redraw();
     }
 
-    pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
-        let result = self.graphics.renderer().import_dmabuf(dmabuf, None);
-        if let Err(error) = &result {
-            tracing::debug!("cannot use the buffer of a client: {error}");
-        }
-        result.is_ok()
-    }
-
-    /// The buffers clients can share, and the device number of the GPU.
-    pub fn dmabuf_formats(&mut self) -> (FormatSet, Option<u64>) {
-        let renderer = self.graphics.renderer();
-        let node = EGLDevice::device_for_display(renderer.egl_context().display())
-            .and_then(|device| device.try_get_render_node());
-        let node = node.unwrap_or_else(|error| {
-            tracing::warn!("cannot find the GPU: {error}");
-            None
-        });
-        (renderer.dmabuf_formats(), node.map(|node| node.dev_id()))
-    }
-
     pub fn show_cursor(&self, cursor: &CursorImageStatus) {
         let window = self.graphics.window();
         if let CursorImageStatus::Named(icon) = cursor {
@@ -118,30 +92,68 @@ impl Backend {
 }
 
 impl State {
+    /// Adds the first or second output, or removes the second one.
+    pub fn plug_output(&mut self) {
+        let super::Backend::Window(_) = &self.backend else {
+            return;
+        };
+        if let [_, second, ..] = &self.screens[..] {
+            let output = second.output.clone();
+            self.resize_outputs(1);
+            self.remove_output(&output);
+            return;
+        }
+        let output = Output::new(
+            format!("WINIT-{}", self.screens.len() + 1),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "chick".to_owned(),
+                model: "window".to_owned(),
+            },
+        );
+        let count = self.screens.len() + 1;
+        // First, so that no window gets a size in between.
+        let (size, scale) = self.resize_outputs(count);
+        resize(&output, size, scale);
+        self.add_output(output);
+    }
+
+    /// Splits the window between this many outputs. Returns what each gets.
+    fn resize_outputs(&mut self, count: usize) -> (Size<i32, Physical>, f64) {
+        let super::Backend::Window(window) = &mut self.backend else {
+            return Default::default();
+        };
+        let (size, scale) = (
+            window.graphics.window_size(),
+            window.graphics.scale_factor(),
+        );
+        window.damage = tracker(size, scale);
+        let part = (size.w / count.max(1) as i32, size.h).into();
+        for screen in &self.screens {
+            resize(&screen.output, part, scale);
+        }
+        self.place_screens();
+        (part, scale)
+    }
+
     fn on_window_event(&mut self, event: WinitEvent) {
         match event {
-            WinitEvent::Resized { size, scale_factor } => {
-                let scale = Scale::Fractional(scale_factor);
-                let mode = mode(size);
-                let old = self.output.current_mode();
-                self.output
-                    .change_current_state(Some(mode), None, Some(scale), None);
-                self.output.set_preferred(mode);
-                if let Some(old) = old.filter(|old| *old != mode) {
-                    self.output.delete_mode(old);
-                }
-                self.backend.damage = tracker(size, scale_factor);
-                self.arrange();
+            WinitEvent::Resized { .. } => {
+                self.resize_outputs(self.screens.len());
             }
             WinitEvent::Redraw => {
                 self.refresh_pointer();
-                match self.draw() {
-                    // The window tells when it is time for the next frame.
-                    Ok(true) => self.send_frames(),
-                    Ok(false) => self.send_frames_soon(),
-                    Err(error) => {
-                        tracing::error!("cannot draw: {error}");
-                        self.send_frames_soon();
+                let result = self.draw_window();
+                if let Err(error) = &result {
+                    tracing::error!("cannot draw: {error}");
+                }
+                let outputs = self.screens.iter().map(|screen| screen.output.clone());
+                for output in outputs.collect::<Vec<_>>() {
+                    match result {
+                        // The window tells when it is time for the next frame.
+                        Ok(true) => self.send_frames(&output),
+                        _ => self.send_frames_soon(&output),
                     }
                 }
             }
@@ -153,29 +165,43 @@ impl State {
     }
 
     /// Returns whether anything changed.
-    fn draw(&mut self) -> Result<bool, Box<dyn Error>> {
-        let size = self.backend.graphics.window_size();
+    fn draw_window(&mut self) -> Result<bool, Box<dyn Error>> {
+        let super::Backend::Window(window) = &mut self.backend else {
+            return Ok(false);
+        };
+        let Backend {
+            graphics, damage, ..
+        } = &mut **window;
+        let size = graphics.window_size();
         if size.is_empty() {
             return Ok(false);
         }
         let pointer = self.seat.get_pointer();
-        let scene = Scene {
-            scale: self.output.current_scale().fractional_scale().into(),
-            placed: &self.placed,
-            cursor: &self.cursor,
-            pointer: pointer.map(|p| p.current_location()).unwrap_or_default(),
-        };
-        let elements = scene.elements(self.backend.graphics.renderer());
+        let pointer = pointer.map(|p| p.current_location()).unwrap_or_default();
+        let mut elements = Vec::new();
+        let mut x = 0;
+        for screen in &self.screens {
+            let mode = screen.output.current_mode();
+            let part = mode.map(|mode| mode.size).unwrap_or_default();
+            let scene = Scene {
+                screens: &self.screens,
+                screen,
+                layers: &self.layers,
+                cursor: &self.cursor,
+                // The window shows it.
+                named_cursor: None,
+                pointer,
+                region: Rectangle::new((x, 0).into(), part),
+            };
+            elements.extend(scene.elements(graphics.renderer()));
+            x += part.w;
+        }
         // Around a fullscreen window that is smaller than the screen.
-        let fullscreen = Mode::Full(Full::Fullscreen);
-        let background = match self.placed.iter().any(|placed| placed.mode == fullscreen) {
+        let background = match self.screens.iter().any(Screen::has_fullscreen) {
             true => Color32F::BLACK,
             false => color(self.theme.colors.background),
         };
 
-        let Backend {
-            graphics, damage, ..
-        } = &mut self.backend;
         {
             // The age can only be asked while OpenGL draws to the window, which it
             // does not after using the buffers of clients. Starting a frame, even

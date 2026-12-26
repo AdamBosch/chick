@@ -13,6 +13,21 @@ repeat_rate = 50      # per second
 repeat_delay = 300    # milliseconds
 focus_follows_mouse = true
 
+# Mice and touchpads only have these settings when not running in a window.
+[input.mouse]
+speed = 0.0               # from -1.0 to 1.0
+acceleration = "adaptive" # or "flat"
+natural_scroll = false
+
+[input.touchpad]
+speed = 0.0
+acceleration = "adaptive"
+natural_scroll = true
+tap = true
+tap_and_drag = true
+drag_lock = true          # lifting the finger for a moment does not end a drag
+disable_while_typing = true
+
 [layout]
 default = "tile"     # tile, vertical-tile or scroller
 inner_gap = [7, 5]   # horizontal and vertical, between windows
@@ -25,6 +40,14 @@ peek = 20            # scroller: pixels of the next window that stay visible
 [workspaces]
 count = 9
 layouts = {} # such as { 3 = "scroller", 4 = "vertical-tile" }
+outputs = {} # the output some belong to, such as { 1 = "HDMI-A-1", 2 = "eDP-1" }
+
+# One for each connector that needs other settings.
+# [outputs.HDMI-A-1]
+# enabled = true
+# mode = "1920x1080@60"  # otherwise what the monitor likes best
+# position = [1920, 0]   # otherwise to the right of the others
+# scale = 1.0
 
 # Added to the built-in bindings, which are listed in the README. "none" removes one.
 [binds]

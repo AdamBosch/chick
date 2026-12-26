@@ -1,0 +1,303 @@
+//! Outputs, and what is on them.
+//!
+//! Layouts and layers are calculated from the corner of their output. Everything
+//! else is in the space that all outputs share.
+
+use std::time::Duration;
+
+use smithay::backend::renderer::element::solid::SolidColorBuffer;
+use smithay::desktop::Window;
+use smithay::desktop::space::SpaceElement;
+use smithay::output::Output;
+use smithay::reexports::calloop::RegistrationToken;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::wayland_server::backend::GlobalId;
+use smithay::utils::{Logical, Point};
+
+use chick_ipc::{OutputTarget, Step, Toward};
+
+use crate::layout::{Full, Mode, Rect, arrange_screens, neighbour};
+use crate::state::{State, direction};
+
+/// How long clients can still ask for an output that is gone. Without this, the
+/// ones that did not know yet would get an error.
+const GRACE: Duration = Duration::from_secs(10);
+
+pub struct Screen {
+    pub output: Output,
+    global: GlobalId,
+    pub rect: Rect,
+    /// What layers leave for windows, from the corner of this output.
+    pub area: Rect,
+    /// The windows of its workspace, from front to back.
+    pub placed: Vec<Placed>,
+    /// Set while clients wait to draw again.
+    pub frame_timer: Option<RegistrationToken>,
+}
+
+/// A window on a workspace that is shown.
+pub struct Placed {
+    pub window: Window,
+    /// Includes the border.
+    pub rect: Rect,
+    pub mode: Mode,
+    /// Whether any of it is on an output.
+    pub visible: bool,
+    /// Whether it can reach into other outputs.
+    pub loose: bool,
+    pub border_width: i32,
+    /// Top, bottom, left, right.
+    pub border: [SolidColorBuffer; 4],
+}
+
+impl Placed {
+    /// Where the content of the window goes.
+    pub fn content(&self) -> Rect {
+        let content = self.rect.shrink(self.border_width, self.border_width);
+        if self.mode == Mode::Full(Full::Fullscreen) {
+            // It can refuse to be that large.
+            let size = self.window.geometry().size;
+            return content.centered((size.w.min(content.w), size.h.min(content.h)));
+        }
+        content
+    }
+
+    /// Where its main surface starts, which can have a shadow around the content.
+    pub fn origin(&self) -> Point<i32, Logical> {
+        let content = self.content();
+        Point::from((content.x, content.y)) - self.window.geometry().loc
+    }
+}
+
+impl Screen {
+    pub fn has_fullscreen(&self) -> bool {
+        let mut placed = self.placed.iter();
+        placed.any(|placed| placed.mode == Mode::Full(Full::Fullscreen))
+    }
+
+    /// The part for windows, in the space that all outputs share.
+    pub fn global_area(&self) -> Rect {
+        self.area.moved_by(self.rect)
+    }
+
+    /// The time between two pictures.
+    fn frame(&self) -> Duration {
+        let refresh = self.output.current_mode().map_or(60_000, |m| m.refresh);
+        Duration::from_secs(1000) / u32::try_from(refresh).unwrap_or(0).clamp(10_000, 1_000_000)
+    }
+}
+
+/// The windows that can be seen on an output, from front to back.
+pub fn windows_on<'a>(
+    screens: &'a [Screen],
+    screen: &'a Screen,
+) -> impl Iterator<Item = &'a Placed> {
+    let others = screens
+        .iter()
+        .filter(|other| other.output != screen.output)
+        .flat_map(|other| &other.placed)
+        .filter(|placed| placed.loose && screen.rect.overlaps(placed.rect));
+    others.chain(&screen.placed).filter(|placed| placed.visible)
+}
+
+fn logical_size(output: &Output) -> (i32, i32) {
+    let scale = output.current_scale().fractional_scale();
+    let size = output.current_mode().map(|mode| mode.size);
+    let size = size.unwrap_or_default().to_f64().to_logical(scale);
+    let size = size.to_i32_round::<i32>();
+    (size.w, size.h)
+}
+
+impl State {
+    pub fn screen_of(&self, output: &Output) -> Option<&Screen> {
+        self.screens.iter().find(|screen| screen.output == *output)
+    }
+
+    pub fn screen_named(&self, name: &str) -> Option<&Screen> {
+        let mut screens = self.screens.iter();
+        screens.find(|screen| screen.output.name() == name)
+    }
+
+    /// The one where new windows go.
+    pub fn focused_screen(&self) -> Option<&Screen> {
+        self.screen_named(self.workspaces.focused_output()?)
+    }
+
+    pub fn screen_at(&self, position: Point<f64, Logical>) -> Option<&Screen> {
+        let mut screens = self.screens.iter();
+        screens.find(|screen| screen.rect.contains(position.x, position.y))
+    }
+
+    /// The one that shows the workspace of a window.
+    pub fn screen_with(&self, window: &Window) -> Option<&Screen> {
+        self.screen_named(self.workspaces.output_with(window)?)
+    }
+
+    pub fn placed(&self) -> impl Iterator<Item = &Placed> {
+        self.screens.iter().flat_map(|screen| &screen.placed)
+    }
+
+    pub fn screen_toward(&self, target: &OutputTarget) -> Option<&Screen> {
+        let toward = match target {
+            OutputTarget::Name(name) => return self.screen_named(name),
+            OutputTarget::Toward(toward) => *toward,
+        };
+        let focused = self.workspaces.focused_output()?;
+        let mut names = self.screens.iter().map(|screen| screen.output.name());
+        let from = names.position(|name| name == focused)?;
+        let index = match direction(toward) {
+            Ok(direction) => {
+                let rects: Vec<Rect> = self.screens.iter().map(|s| s.rect).collect();
+                neighbour(&rects, from, direction)?
+            }
+            Err(Step::Next) => (from + 1) % self.screens.len(),
+            Err(Step::Previous) => (from + self.screens.len() - 1) % self.screens.len(),
+        };
+        self.screens.get(index)
+    }
+
+    /// Starts to use an output, which has its mode and scale already.
+    pub fn add_output(&mut self, output: Output) {
+        tracing::info!("using the output {}", output.name());
+        let global = output.create_global::<Self>(&self.display);
+        self.workspaces.add_output(&output.name());
+        self.screens.push(Screen {
+            output,
+            global,
+            rect: Rect::default(),
+            area: Rect::default(),
+            placed: Vec::new(),
+            frame_timer: None,
+        });
+        self.place_screens();
+        if let [only] = &self.screens[..] {
+            self.warp_pointer(only.rect.center());
+        }
+    }
+
+    pub fn remove_output(&mut self, output: &Output) {
+        let mut screens = self.screens.iter();
+        let Some(index) = screens.position(|screen| screen.output == *output) else {
+            return;
+        };
+        tracing::info!("the output {} is gone", output.name());
+        let screen = self.screens.remove(index);
+        if let Some(token) = screen.frame_timer {
+            self.loop_handle.remove(token);
+        }
+        for Placed { window, .. } in &screen.placed {
+            window.output_leave(output);
+            self.deactivate(window);
+        }
+        self.layers.retain(|layer| {
+            let stays = layer.output != *output;
+            if !stays {
+                layer.surface.layer_surface().send_close();
+            }
+            stays
+        });
+        self.workspaces.remove_output(&output.name());
+        self.display.disable_global::<Self>(screen.global.clone());
+        let global = screen.global;
+        let timer = Timer::from_duration(GRACE);
+        let result = self.loop_handle.insert_source(timer, move |_, (), state| {
+            state.display.remove_global::<Self>(global.clone());
+            TimeoutAction::Drop
+        });
+        if let Err(error) = result {
+            tracing::warn!("cannot set a timer: {error}");
+        }
+        self.place_screens();
+    }
+
+    /// Gives every output its position. To be called when a size changes.
+    pub fn place_screens(&mut self) {
+        let settings = &self.config.outputs;
+        let sizes: Vec<_> = self
+            .screens
+            .iter()
+            .map(|screen| {
+                let settings = settings.get(&screen.output.name());
+                let position = settings.and_then(|settings| settings.position);
+                (logical_size(&screen.output), position)
+            })
+            .collect();
+        for (screen, rect) in self.screens.iter_mut().zip(arrange_screens(&sizes)) {
+            if screen.rect != rect || rect.x != 0 || rect.y != 0 {
+                let position = (rect.x, rect.y).into();
+                screen
+                    .output
+                    .change_current_state(None, None, None, Some(position));
+            }
+            screen.rect = rect;
+        }
+        self.arrange();
+    }
+
+    /// Lets everything visible on an output draw again.
+    pub fn send_frames(&self, output: &Output) {
+        let Some(screen) = self.screen_of(output) else {
+            return;
+        };
+        let time = self.started.elapsed();
+        let now = Some(Duration::ZERO);
+        for placed in windows_on(&self.screens, screen) {
+            let window = &placed.window;
+            window.send_frame(output, time, now, |_, _| Some(output.clone()));
+        }
+        let fullscreen = screen.has_fullscreen();
+        for layer in &self.layers {
+            if layer.output == *output && layer.is_visible(fullscreen) {
+                let surface = &layer.surface;
+                surface.send_frame(output, time, now, |_, _| Some(output.clone()));
+            }
+        }
+        if let smithay::input::pointer::CursorImageStatus::Surface(surface) = &self.cursor {
+            smithay::desktop::utils::send_frames_surface_tree(
+                surface,
+                output,
+                time,
+                now,
+                |_, _| Some(output.clone()),
+            );
+        }
+    }
+
+    /// Like [`Self::send_frames`], a bit later. For when nothing on the output
+    /// changed, and so nothing else sets the pace.
+    pub fn send_frames_soon(&mut self, output: &Output) {
+        let mut screens = self.screens.iter_mut();
+        let Some(screen) = screens.find(|screen| screen.output == *output) else {
+            return;
+        };
+        if screen.frame_timer.is_some() {
+            return;
+        }
+        let timer = Timer::from_duration(screen.frame());
+        let target = output.clone();
+        let result = self.loop_handle.insert_source(timer, move |_, (), state| {
+            let mut screens = state.screens.iter_mut();
+            if let Some(screen) = screens.find(|screen| screen.output == target) {
+                screen.frame_timer = None;
+            }
+            state.send_frames(&target);
+            TimeoutAction::Drop
+        });
+        match result {
+            Ok(token) => screen.frame_timer = Some(token),
+            Err(error) => {
+                tracing::warn!("cannot set a timer: {error}");
+                self.send_frames(output);
+            }
+        }
+    }
+}
+
+/// For the text of a target in messages.
+pub fn describe(target: &OutputTarget) -> String {
+    match target {
+        OutputTarget::Name(name) => format!("no output is called {name:?}"),
+        OutputTarget::Toward(Toward::Step(_)) => "there is no other output".to_owned(),
+        OutputTarget::Toward(_) => "there is no output on that side".to_owned(),
+    }
+}

@@ -43,9 +43,8 @@ serde_path_to_error = "0.1.20"
 # child processes would inherit that.
 signal-hook = { version = "0.4.6", default-features = false }
 # The compositor library under `chick-wm`. Only the features in use: the default ones also
-# build X11, Vulkan and pixman support. `backend_drm` is there to find the render node of
-# the GPU, which clients need to share GPU buffers.
-smithay = { version = "0.7.1", default-features = false, features = ["backend_drm", "backend_winit", "desktop", "wayland_frontend"] }
+# build X11, Vulkan and pixman support.
+smithay = { version = "0.7.1", default-features = false, features = ["backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "backend_winit", "desktop", "wayland_frontend"] }
 # Also re-exports `calloop`, `wayland-client` and the protocols, in matching versions.
 smithay-client-toolkit = "0.21.1"
 thiserror = "2.0.24"
@@ -58,6 +57,8 @@ tracing-subscriber = { version = "0.3.24", default-features = false, features = 
 wayland-protocols = { version = "0.32.13", features = ["server", "staging"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["server"] }
 wayland-server = "0.31.13"
+# Finds and reads cursor themes. Already in the tree through `smithay`.
+xcursor = "0.3.12"
 # D-Bus. Without the `tokio` feature it brings its own small runtime.
 # Clears passwords from memory in a way the compiler does not optimise away.
 zeroize = "1.9.2"

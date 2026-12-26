@@ -1,14 +1,19 @@
 //! The Wayland protocols that clients can use.
 
+pub mod layer_shell;
+mod workspaces;
 mod xdg_shell;
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
+use smithay::input::keyboard::LedState;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatHandler, SeatState};
+use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities;
 use smithay::reexports::wayland_server::backend::ClientData;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
+use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
 use smithay::wayland::buffer::BufferHandler;
@@ -28,14 +33,16 @@ use smithay::wayland::selection::data_device::{
 use smithay::wayland::selection::primary_selection::{
     PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
 };
+use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::tablet_manager::TabletSeatHandler;
 use smithay::wayland::viewporter::ViewporterState;
 
-use crate::backend::winit::Backend;
+use crate::backend::Backend;
 use crate::state::State;
+use workspaces::WorkspaceState;
 
 /// What Smithay remembers for each protocol.
 pub struct Protocols {
@@ -43,8 +50,10 @@ pub struct Protocols {
     shm: ShmState,
     dmabuf: DmabufState,
     xdg_shell: XdgShellState,
+    layer_shell: WlrLayerShellState,
     data_device: DataDeviceState,
     primary_selection: PrimarySelectionState,
+    pub workspaces: WorkspaceState,
 }
 
 impl Protocols {
@@ -63,8 +72,10 @@ impl Protocols {
                 display,
                 [WmCapabilities::Fullscreen],
             ),
+            layer_shell: WlrLayerShellState::new::<State>(display),
             data_device: DataDeviceState::new::<State>(display),
             primary_selection: PrimarySelectionState::new::<State>(display),
+            workspaces: WorkspaceState::new(display),
         }
     }
 }
@@ -123,6 +134,9 @@ impl CompositorHandler for State {
                 self.on_window_commit(&window);
             }
         }
+        if root == *surface {
+            self.on_layer_commit(surface);
+        }
         self.on_popup_commit(surface);
         self.backend.queue_redraw();
     }
@@ -168,6 +182,10 @@ impl SeatHandler for State {
         set_primary_focus(&self.display, seat, client);
     }
 
+    fn led_state_changed(&mut self, _seat: &Seat<Self>, leds: LedState) {
+        self.backend.set_leds(leds);
+    }
+
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.set_cursor(image);
     }
@@ -176,7 +194,11 @@ impl SeatHandler for State {
 // Only here because the cursor shape protocol also covers tablets.
 impl TabletSeatHandler for State {}
 
-impl OutputHandler for State {}
+impl OutputHandler for State {
+    fn output_bound(&mut self, output: Output, bound: WlOutput) {
+        self.protocols.workspaces.output_bound(&output, &bound);
+    }
+}
 
 impl SelectionHandler for State {
     type SelectionUserData = ();

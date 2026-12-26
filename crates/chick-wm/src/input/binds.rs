@@ -147,6 +147,10 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("mod+Tab", "workspace last"),
     ("mod+ctrl+Left", "workspace previous"),
     ("mod+ctrl+Right", "workspace next"),
+    ("mod+comma", "focus-output previous"),
+    ("mod+period", "focus-output next"),
+    ("mod+shift+comma", "move-to-output previous"),
+    ("mod+shift+period", "move-to-output next"),
 ];
 
 #[derive(Debug, Clone)]
@@ -217,6 +221,14 @@ impl Binds {
     }
 }
 
+/// The number of the virtual terminal that a key switches to. The keyboard layout
+/// has these on `ctrl+alt` and the function keys.
+pub fn terminal(key: Keysym) -> Option<i32> {
+    let first = keysyms::KEY_XF86Switch_VT_1;
+    let index = key.raw().checked_sub(first).filter(|&index| index < 12)?;
+    i32::try_from(index + 1).ok()
+}
+
 /// Whether to do it again and again while the key is held.
 pub fn repeats(action: &Action) -> bool {
     matches!(
@@ -268,6 +280,14 @@ mod tests {
         state.ctrl = true;
         assert!(!binds.is_main(&state));
         assert_eq!(binds.get(&state, Keysym::q), None);
+    }
+
+    #[test]
+    fn some_keys_switch_the_terminal() {
+        assert_eq!(terminal(Keysym::XF86_Switch_VT_1), Some(1));
+        assert_eq!(terminal(Keysym::XF86_Switch_VT_12), Some(12));
+        assert_eq!(terminal(Keysym::F1), None);
+        assert_eq!(terminal(Keysym::q), None);
     }
 
     #[test]

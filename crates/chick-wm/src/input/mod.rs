@@ -8,32 +8,73 @@ use std::time::Duration;
 
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-    KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+    KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
 };
-use smithay::input::keyboard::FilterResult;
+use smithay::input::keyboard::{FilterResult, Keysym};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 
-use crate::layout::Mode;
+use crate::layout::{Mode, Rect, confine};
 use crate::state::State;
 use chick_ipc::Action;
 
 /// How far a wheel click scrolls, for mice that only report clicks.
 const PIXELS_PER_CLICK: f64 = 15.0;
 
+/// What a key does, if clients do not get it.
+enum Press {
+    Action(Action),
+    /// Switches to another virtual terminal.
+    Terminal(i32),
+    /// Only in a window: adds an output, or removes it.
+    Plug,
+}
+
 impl State {
     pub fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         match event {
             InputEvent::Keyboard { event } => self.on_key::<B>(&event),
             InputEvent::PointerMotionAbsolute { event } => {
-                let position = event.position_transformed(self.output_geometry().size);
-                self.on_motion(position, event.time_msec());
+                if let Some(position) = self.absolute_position::<B>(&event) {
+                    self.on_motion(position, event.time_msec());
+                }
+            }
+            InputEvent::PointerMotion { event } => {
+                if let Some(pointer) = self.seat.get_pointer() {
+                    let from = pointer.current_location();
+                    let to = from + event.delta();
+                    let screens: Vec<Rect> = self.screens.iter().map(|s| s.rect).collect();
+                    let to = confine(&screens, from.into(), to.into());
+                    self.on_motion(to.into(), event.time_msec());
+                }
             }
             InputEvent::PointerButton { event } => self.on_button::<B>(&event),
             InputEvent::PointerAxis { event } => self.on_axis::<B>(&event),
             _ => {}
         }
+    }
+
+    /// For devices that tell a place, not a distance. That place is on the outputs
+    /// next to each other, in the order of the list, which is how they are shown
+    /// in a window.
+    fn absolute_position<B: InputBackend>(
+        &self,
+        event: &B::PointerMotionAbsoluteEvent,
+    ) -> Option<Point<f64, Logical>> {
+        let width = self.screens.iter().map(|screen| screen.rect.w).sum();
+        let mut x = event.x_transformed(width);
+        let last = self.screens.last()?;
+        let mut screen = last;
+        for next in &self.screens {
+            screen = next;
+            if x < f64::from(next.rect.w) || next.output == last.output {
+                break;
+            }
+            x -= f64::from(next.rect.w);
+        }
+        let y = event.y_transformed(screen.rect.h);
+        Some((f64::from(screen.rect.x) + x, f64::from(screen.rect.y) + y).into())
     }
 
     fn on_key<B: InputBackend>(&mut self, event: &B::KeyboardKeyEvent) {
@@ -54,19 +95,30 @@ impl State {
                 };
             }
             let symbol = key.raw_latin_sym_or_raw_current_sym();
-            match symbol.and_then(|symbol| this.binds.get(modifiers, symbol)) {
-                Some(action) => {
-                    this.pressed.taken.insert(code);
-                    FilterResult::Intercept(Some(action.clone()))
-                }
-                None => FilterResult::Forward,
-            }
+            let all = [modifiers.ctrl, modifiers.alt, modifiers.shift];
+            let press = if let Some(number) = binds::terminal(key.modified_sym()) {
+                Press::Terminal(number)
+            } else if this.backend.is_nested() && all == [true; 3] && symbol == Some(Keysym::o) {
+                Press::Plug
+            } else if let Some(action) = symbol.and_then(|symbol| this.binds.get(modifiers, symbol))
+            {
+                Press::Action(action.clone())
+            } else {
+                return FilterResult::Forward;
+            };
+            this.pressed.taken.insert(code);
+            FilterResult::Intercept(Some(press))
         });
-        if let Some(Some(action)) = action {
-            if binds::repeats(&action) {
-                self.start_repeat(action.clone());
+        match action.flatten() {
+            Some(Press::Action(action)) => {
+                if binds::repeats(&action) {
+                    self.start_repeat(action.clone());
+                }
+                self.run(action);
             }
-            self.run(action);
+            Some(Press::Terminal(number)) => self.backend.switch_terminal(number),
+            Some(Press::Plug) => self.plug_output(),
+            None => {}
         }
     }
 
@@ -147,6 +199,12 @@ impl State {
 
     /// Focuses the window under the pointer when it gets there.
     fn hover(&mut self, location: Point<f64, Logical>) {
+        self.enter_output(location);
+        if self.layer_under(location).is_some() {
+            // Coming back from there counts as getting to the window.
+            self.hovered = None;
+            return;
+        }
         let Some(placed) = self.placed_under(location) else {
             return;
         };
@@ -156,7 +214,9 @@ impl State {
         let window = placed.window.clone();
         // Focusing a window that is partly off-screen would scroll it, and bring
         // the next one below the pointer, and so on.
-        let visible = placed.mode != Mode::Tiled || self.area().covers(placed.rect);
+        let area = self.screen_with(&window).map(|screen| screen.global_area());
+        let covered = area.is_some_and(|area| area.covers(placed.rect));
+        let visible = placed.mode != Mode::Tiled || covered;
         self.hovered = Some(window.clone());
         let menu_open = self.seat.get_keyboard().is_some_and(|k| k.is_grabbed());
         if self.config.input.focus_follows_mouse && visible && !menu_open {
@@ -164,14 +224,40 @@ impl State {
         }
     }
 
+    /// Focuses an output when the pointer gets there, even if it has no windows.
+    fn enter_output(&mut self, location: Point<f64, Logical>) {
+        let output = self.screen_at(location).map(|s| s.output.clone());
+        if self.pointer_output == output {
+            return;
+        }
+        self.pointer_output = output;
+        // Coming back counts as getting to a window.
+        self.hovered = None;
+        let menu_open = self.seat.get_keyboard().is_some_and(|k| k.is_grabbed());
+        if self.config.input.focus_follows_mouse && !menu_open {
+            self.focus_output_of_pointer();
+        }
+    }
+
+    fn focus_output_of_pointer(&mut self) {
+        let name = self.pointer_output.as_ref().map(|output| output.name());
+        if let Some(name) = name
+            && self.workspaces.focused_output() != Some(&name)
+        {
+            self.workspaces.focus_output(&name);
+            self.arrange();
+        }
+    }
+
     /// `raise` also puts a floating window on top.
     fn focus(&mut self, window: &smithay::desktop::Window, raise: bool) {
-        let workspace = self.workspaces.active_mut();
-        let focused = workspace.focused() != Some(window) && workspace.focus(window);
+        let focused = self.workspaces.active().focused() != Some(window)
+            && self.workspaces.focus_window(window);
         if raise {
-            workspace.raise(window);
+            self.workspaces.active_mut().raise(window);
         }
-        if focused || raise {
+        let from_layer = self.clicked_layer.take().is_some();
+        if focused || raise || from_layer {
             self.arrange();
         }
     }
@@ -185,7 +271,16 @@ impl State {
             return;
         }
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
-            let placed = self.placed_under(pointer.current_location());
+            let position = pointer.current_location();
+            self.pointer_output = self.screen_at(position).map(|s| s.output.clone());
+            self.focus_output_of_pointer();
+            if let Some(layer) = self.layer_under(position)
+                && layer.accepts_keyboard()
+            {
+                self.clicked_layer = Some(layer.wl_surface().clone());
+                self.arrange();
+            }
+            let placed = self.placed_under(position);
             if let Some(window) = placed.map(|placed| placed.window.clone()) {
                 self.focus(&window, true);
             }

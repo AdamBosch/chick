@@ -3,6 +3,8 @@
 //! `W` is whatever stands for a window: the real thing, or a number in the tests.
 
 mod floating;
+mod layers;
+mod screens;
 mod workspace;
 mod workspaces;
 
@@ -12,8 +14,10 @@ use std::str::FromStr;
 use serde::Deserialize;
 
 pub use floating::{Full, Mode, Place};
+pub use layers::{Request, Zone, arrange_layers};
+pub use screens::{Available, ModeRequest, arrange_screens, choose_mode, confine};
 pub use workspace::Workspace;
-pub use workspaces::Workspaces;
+pub use workspaces::{Status, Workspaces};
 
 /// In logical pixels.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -39,6 +43,16 @@ impl Rect {
         }
     }
 
+    /// Seen from `origin`.
+    pub fn relative_to(self, origin: Self) -> Self {
+        Self::new(self.x - origin.x, self.y - origin.y, self.w, self.h)
+    }
+
+    /// The opposite of [`Self::relative_to`].
+    pub fn moved_by(self, origin: Self) -> Self {
+        Self::new(self.x + origin.x, self.y + origin.y, self.w, self.h)
+    }
+
     /// Swaps the axes.
     fn transpose(self) -> Self {
         Self::new(self.y, self.x, self.h, self.w)
@@ -56,6 +70,11 @@ impl Rect {
             && other.x < self.x + self.w
             && self.y < other.y + other.h
             && other.y < self.y + self.h
+    }
+
+    pub fn center(self) -> (f64, f64) {
+        let middle = |start: i32, size: i32| f64::from(start) + f64::from(size) / 2.0;
+        (middle(self.x, self.w), middle(self.y, self.h))
     }
 
     /// Whether `other` is completely inside.
@@ -203,7 +222,7 @@ pub struct Options {
 ///
 /// Only looks at windows next to `from`. The closest wins, then the one that
 /// shares the longest edge.
-fn neighbour(rects: &[Rect], from: usize, direction: Direction) -> Option<usize> {
+pub fn neighbour(rects: &[Rect], from: usize, direction: Direction) -> Option<usize> {
     // Turn everything so that only "right" is left to solve.
     let turn = |rect: Rect| match direction {
         Direction::Right => rect,

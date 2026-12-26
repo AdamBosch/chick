@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Deserializer, de};
 
 use crate::input::binds::{Binds, Chord, Modifier};
-use crate::layout::{LayoutKind, Options};
+use crate::layout::{LayoutKind, ModeRequest, Options};
 use chick_ipc::{Action, ActionError};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -20,6 +20,8 @@ pub struct Config {
     pub input: Input,
     pub layout: Layout,
     pub workspaces: Workspaces,
+    /// By connector, such as `eDP-1`.
+    pub outputs: HashMap<String, Output>,
     /// On top of the ones that are built in.
     pub binds: HashMap<Chord, Bind>,
 }
@@ -37,6 +39,57 @@ pub struct Input {
     /// In milliseconds.
     pub repeat_delay: u16,
     pub focus_follows_mouse: bool,
+    pub mouse: Mouse,
+    pub touchpad: Touchpad,
+}
+
+/// Mice, and everything else that moves the pointer and is not a touchpad.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Mouse {
+    /// From -1 to 1.
+    #[serde(deserialize_with = "speed")]
+    pub speed: f64,
+    pub acceleration: Acceleration,
+    pub natural_scroll: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Touchpad {
+    /// From -1 to 1.
+    #[serde(deserialize_with = "speed")]
+    pub speed: f64,
+    pub acceleration: Acceleration,
+    pub natural_scroll: bool,
+    pub tap: bool,
+    pub tap_and_drag: bool,
+    /// Lifting the finger for a moment does not end a drag.
+    pub drag_lock: bool,
+    pub disable_while_typing: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Acceleration {
+    /// Faster movements go further.
+    #[default]
+    Adaptive,
+    Flat,
+}
+
+/// Only for real outputs. A window has its own size and scale.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Output {
+    pub enabled: bool,
+    /// Otherwise what the monitor likes best.
+    pub mode: Option<ModeRequest>,
+    /// Of the top left corner, in logical pixels. Otherwise it goes to the right of
+    /// the others.
+    pub position: Option<(i32, i32)>,
+    #[serde(deserialize_with = "scale")]
+    pub scale: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -63,6 +116,9 @@ pub struct Workspaces {
     /// The layout of some workspaces, by their number.
     #[serde(deserialize_with = "by_number")]
     pub layouts: BTreeMap<usize, LayoutKind>,
+    /// The output that some belong to, by their number.
+    #[serde(deserialize_with = "by_number")]
+    pub outputs: BTreeMap<usize, String>,
 }
 
 /// What a key binding in the config is set to.
@@ -93,6 +149,7 @@ impl Default for Config {
             input: Input::default(),
             layout: Layout::default(),
             workspaces: Workspaces::default(),
+            outputs: HashMap::new(),
             binds: HashMap::new(),
         }
     }
@@ -107,6 +164,33 @@ impl Default for Input {
             repeat_rate: 50,
             repeat_delay: 300,
             focus_follows_mouse: true,
+            mouse: Mouse::default(),
+            touchpad: Touchpad::default(),
+        }
+    }
+}
+
+impl Default for Touchpad {
+    fn default() -> Self {
+        Self {
+            speed: 0.0,
+            acceleration: Acceleration::Adaptive,
+            natural_scroll: true,
+            tap: true,
+            tap_and_drag: true,
+            drag_lock: true,
+            disable_while_typing: true,
+        }
+    }
+}
+
+impl Default for Output {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: None,
+            position: None,
+            scale: 1.0,
         }
     }
 }
@@ -130,6 +214,7 @@ impl Default for Workspaces {
         Self {
             count: 9,
             layouts: BTreeMap::new(),
+            outputs: BTreeMap::new(),
         }
     }
 }
@@ -153,6 +238,12 @@ impl Config {
         (1..=self.workspaces.count)
             .map(|number| layout(number).unwrap_or(self.layout.default))
             .collect()
+    }
+
+    /// The output every workspace belongs to, in order.
+    pub fn workspace_homes(&self) -> Vec<Option<String>> {
+        let home = |number| self.workspaces.outputs.get(&number).cloned();
+        (1..=self.workspaces.count).map(home).collect()
     }
 
     pub fn binds(&self, nested: bool) -> Binds {
@@ -188,13 +279,31 @@ fn count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> 
     }
 }
 
+fn speed<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let speed = f64::deserialize(deserializer)?;
+    if (-1.0..=1.0).contains(&speed) {
+        Ok(speed)
+    } else {
+        Err(de::Error::custom("expected a number from -1.0 to 1.0"))
+    }
+}
+
+fn scale<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let scale = f64::deserialize(deserializer)?;
+    if (0.5..=4.0).contains(&scale) {
+        Ok(scale)
+    } else {
+        Err(de::Error::custom("expected a number from 0.5 to 4.0"))
+    }
+}
+
 /// TOML keys are always text.
-fn by_number<'de, D: Deserializer<'de>>(
+fn by_number<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> Result<BTreeMap<usize, LayoutKind>, D::Error> {
-    let layouts = BTreeMap::<String, LayoutKind>::deserialize(deserializer)?;
-    let numbered = layouts.into_iter().map(|(key, kind)| match key.parse() {
-        Ok(number @ 1..=99) => Ok((number, kind)),
+) -> Result<BTreeMap<usize, T>, D::Error> {
+    let values = BTreeMap::<String, T>::deserialize(deserializer)?;
+    let numbered = values.into_iter().map(|(key, value)| match key.parse() {
+        Ok(number @ 1..=99) => Ok((number, value)),
         _ => Err(de::Error::custom(format!(
             "expected the number of a workspace, not {key:?}"
         ))),
@@ -230,6 +339,20 @@ mod tests {
     }
 
     #[test]
+    fn outputs_have_settings() {
+        let text = "[workspaces]\ncount = 2\noutputs = { 1 = \"HDMI-A-1\" }\n\
+                    [outputs.HDMI-A-1]\nmode = \"1920x1080@60\"\nposition = [1920, 0]";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.workspace_homes(), [Some("HDMI-A-1".into()), None]);
+        let expected = Output {
+            mode: Some("1920x1080@60".parse().unwrap()),
+            position: Some((1920, 0)),
+            ..Default::default()
+        };
+        assert_eq!(config.outputs["HDMI-A-1"], expected);
+    }
+
+    #[test]
     fn binds_replace_and_remove_built_in_ones() {
         let text = "[binds]\n\"mod+q\" = \"quit\"\n\"mod+m\" = \"none\"";
         let config: Config = toml::from_str(text).unwrap();
@@ -256,6 +379,9 @@ mod tests {
             ),
             ("[binds]\n\"mod+q\" = \"fly\"", "unknown action"),
             ("[binds]\n\"mod+nokey\" = \"quit\"", "unknown key"),
+            ("[outputs.A]\nmode = \"4k\"", "expected a mode"),
+            ("[outputs.A]\nscale = 0", "from 0.5 to 4.0"),
+            ("[input.mouse]\nspeed = 2.0", "from -1.0 to 1.0"),
             ("nested_mod = \"hyper\"", "hyper"),
         ] {
             let error = toml::from_str::<Config>(text).unwrap_err().to_string();
