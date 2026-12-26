@@ -62,7 +62,7 @@ timeout = 5              # seconds, 0 is never, which is the default for critica
 - Critical ones come first, then the newest. The first is the closest to the edge of the screen.
 - An unknown `replaces_id` is used as the new ID, as the specification says and scripts expect. mako gives out another one.
 - Unknown tags and broken markup are shown as plain text. Links are underlined but cannot be opened, so `body-hyperlinks` is not announced.
-- `resvg` is used because many icon themes only have SVG files. SVG icons may not load other files. Icon lookup is in `icon.rs`. Move it to a shared crate when `chick-launch` needs it.
+- `resvg` is used because many icon themes only have SVG files. SVG icons may not load other files. Icon lookup is in `chick_ui::icon`, shared with `chick-launch`. Only the raw images that come over D-Bus are decoded here, in `icon.rs`.
 - Notifications are kept only in memory, and their text is never logged.
 - A click on an action first asks the compositor for an activation token and sends it as `ActivationToken`, so that the program can take the focus. The notification stays until the token is there, because compositors only give one to a surface that has the pointer. Without the protocol, the action is sent at once.
 - `chick-notify invoke` sends no token, because there is no click to prove that the user did it. The program may then not get the focus.

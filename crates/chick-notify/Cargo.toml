@@ -11,9 +11,8 @@ workspace = true
 [dependencies]
 calloop.workspace = true
 chick-common.workspace = true
-chick-ui.workspace = true
+chick-ui = { workspace = true, features = ["icons"] }
 image.workspace = true
-resvg.workspace = true
 serde.workspace = true
 tracing.workspace = true
 zbus = { workspace = true, features = ["service"] }

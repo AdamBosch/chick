@@ -10,4 +10,13 @@ workspace = true
 
 [dependencies]
 chick-common.workspace = true
-chick-ui.workspace = true
+chick-ui = { workspace = true, features = ["icons"] }
+rustix.workspace = true
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true
+wayland-server.workspace = true

@@ -2,12 +2,11 @@
 
 use std::sync::Arc;
 
-use chick_common::theme::{Color, Theme};
+use chick_common::theme::Theme;
+use chick_ui::icon;
 use chick_ui::{Canvas, Fonts, Image, Rect, Text, TextStyle};
-use image::imageops::FilterType;
 
 use crate::config::{Config, Look};
-use crate::icon::{self, Picture};
 use crate::layout::{self, Content, Frame, PADDING};
 use crate::store::{Active, DEFAULT_ACTION, Notification};
 
@@ -128,7 +127,9 @@ impl Card {
         if let (Some(place), Some(picture)) = (self.frame.icon, &self.content.icon) {
             let scale = canvas.scale();
             if self.icon.as_ref().is_none_or(|(drawn, _)| *drawn != scale) {
-                self.icon = scale_icon(picture, place, scale, text).map(|image| (scale, image));
+                self.icon = picture
+                    .to_image((place.width, place.height), scale, text)
+                    .map(|image| (scale, image));
             }
             if let Some((_, image)) = &self.icon {
                 canvas.image(image, moved(place, area));
@@ -173,23 +174,6 @@ fn moved(rect: Rect, area: Rect) -> Rect {
         y: area.y + rect.y,
         ..rect
     }
-}
-
-/// Resizes an icon to exactly the pixels it will cover.
-fn scale_icon(picture: &Picture, place: Rect, scale: f32, text: Color) -> Option<Image> {
-    let physical = |length: f32| ((length * scale).round() as u32).max(1);
-    let (width, height) = (physical(place.width), physical(place.height));
-    let mut pixels = if picture.pixels.dimensions() == (width, height) {
-        picture.pixels.clone()
-    } else {
-        image::imageops::resize(&picture.pixels, width, height, FilterType::CatmullRom)
-    };
-    if picture.symbolic {
-        for pixel in pixels.pixels_mut() {
-            pixel.0 = [text.r, text.g, text.b, pixel[3]];
-        }
-    }
-    Image::from_rgba(width, height, pixels.into_raw())
 }
 
 /// All notifications on the screen, in one surface.

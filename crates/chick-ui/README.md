@@ -42,8 +42,9 @@ cargo run -p chick-ui --example gallery
 - Sizes and positions are logical pixels everywhere. Only resize images to physical pixels (`canvas.scale()`), because drawing a large image scaled down is slow and rough.
 - `App::draw` gets an empty canvas and draws everything. Call `ui.redraw(id)` when something changed. For animations, call `canvas.request_frame()` while drawing.
 - `Fonts::new` reads all installed fonts, so create it once. Keep `Text` while it stays the same.
-- `Fonts::layout_spans` lays out text that is partly bold, italic or underlined.
-- `ui.last_press()` has the seat and serial of the last click, for protocols such as `xdg-activation-v1`.
+- `Fonts::layout_spans` lays out text that is partly bold, italic, underlined or in another colour.
+- `ui.last_press()` and `ui.last_key_press()` have the seat and serial of the last click and key, for protocols such as `xdg-activation-v1`.
+- `icon` finds and decodes icons by name (icon themes) or path. Turn on the feature `icons` for it. It reads files, so use it on a thread.
 - Import `calloop`, `client` and `protocols` from `chick_ui`, so that the versions match.
 - `KeyboardEvent` has no `Debug`, to keep passwords out of logs. The toolkit clears its own copy of the text. Programs that take passwords must clear `Key::text` themselves.
 - `click_through` is fixed when the surface is created. Of the other options, only the size can change later (`ui.resize`). Add more when a program needs them.
@@ -52,7 +53,7 @@ cargo run -p chick-ui --example gallery
 - Session lock: `ui.lock_session()`, then `ui.lock_surface(output)` for every output, then `App::locked`. Only `ui.unlock_session()` unlocks, and it ends the program. If a lock surface cannot be drawn, that is logged and does not end the program, because then nothing could unlock.
 - Layer-shell is required once a program asks for a surface: `run` then returns `Error::Unsupported`. Without fractional scaling, whole scales are used. Without cursor-shape, the cursor theme is used.
 - Every frame is drawn in full. There is no damage tracking.
-- Decoding image files is left to the programs. Move it here when a second one needs it.
+- Icons are behind a feature, because `resvg` and `image` bring in many crates. Decoding other image files is left to the programs.
 - Key repeat is our own. `smithay-client-toolkit` 0.21.1 panics if a keyboard is unplugged while its repeat timer is pending.
 - `cosmic-text` 0.19 leaves a space at the start of a shortened last line. `text.rs` hides it.
 - Not covered: touch, popups, and clipboard.

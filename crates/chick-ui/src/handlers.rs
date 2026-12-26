@@ -394,6 +394,7 @@ impl<A: App> SeatHandler for State<A> {
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, wl_seat: WlSeat) {
         self.ui.last_press.take_if(|(seat, _)| *seat == wl_seat);
+        self.ui.last_key_press.take_if(|(seat, _)| *seat == wl_seat);
         let seat = self.seat(&wl_seat);
         seat.drop_pointer();
         seat.drop_keyboard();
@@ -484,9 +485,13 @@ impl<A: App> KeyboardHandler for State<A> {
         _: &Connection,
         _: &QueueHandle<Self>,
         keyboard: &WlKeyboard,
-        _: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
+        if let Some(seat) = self.seat_of_keyboard(keyboard) {
+            let wl_seat = seat.seat.clone();
+            self.ui.last_key_press = Some((wl_seat, serial));
+        }
         self.key(keyboard, event.clone(), KeyboardEvent::Press);
         self.start_repeat(keyboard, event);
     }

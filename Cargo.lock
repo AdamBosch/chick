@@ -180,6 +180,13 @@ version = "0.1.0"
 dependencies = [
  "chick-common",
  "chick-ui",
+ "rustix",
+ "serde",
+ "toml",
+ "tracing",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "wayland-server",
 ]
 
 [[package]]
@@ -206,7 +213,6 @@ dependencies = [
  "chick-ui",
  "futures-core",
  "image",
- "resvg",
  "rustix",
  "serde",
  "toml",
@@ -267,6 +273,8 @@ version = "0.1.0"
 dependencies = [
  "chick-common",
  "cosmic-text",
+ "image",
+ "resvg",
  "smithay-client-toolkit",
  "thiserror",
  "tiny-skia",

@@ -10,7 +10,7 @@ The small things every program needs, so that they all behave alike.
 ## Scope
 - `config`: load `$XDG_CONFIG_HOME/chick/<program>.toml` into a serde struct. A missing file means defaults. A bad file gives an error with file, line and key.
 - `theme`: load `theme.toml` (colours, font, radius, border) with built-in defaults. Programs take their look from here.
-- `paths`: config, state, cache and runtime directories.
+- `paths`: config, state, cache and runtime directories, and where programs install shared data.
 - `timer`: `WallTimer`, which follows the wall clock, also after a suspend and when the clock is changed. For clocks and schedules.
 - `logging`: one `init()` using `tracing`, with its level set by `CHICK_LOG`.
 

@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use chick_common::theme;
+use chick_common::theme::{self, Color};
 use cosmic_text::{
     Attrs, Buffer, CacheKey, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, LayoutRun,
     Metrics, Shaping, Style, SwashCache, SwashImage, Weight, Wrap,
@@ -55,6 +55,8 @@ pub struct Span {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    /// Instead of the colour the text is drawn with.
+    pub color: Option<Color>,
 }
 
 /// Marks the glyphs to underline.
@@ -74,6 +76,7 @@ struct Look {
     bold: bool,
     italic: bool,
     underline: bool,
+    color: Option<Color>,
 }
 
 impl Fonts {
@@ -99,6 +102,7 @@ impl Fonts {
             bold: span.bold,
             italic: span.italic,
             underline: span.underline,
+            color: span.color,
         };
         let parts: Vec<_> = (spans.iter())
             .map(|span| (span.text.as_str(), look(span)))
@@ -139,6 +143,9 @@ impl Fonts {
             }
             if look.underline {
                 attrs = attrs.metadata(UNDERLINE);
+            }
+            if let Some(Color { r, g, b, a }) = look.color {
+                attrs = attrs.color(cosmic_text::Color::rgba(r, g, b, a));
             }
             attrs
         };
@@ -320,6 +327,15 @@ mod tests {
         let (line, _) = text.lines().next().unwrap();
         let marked = line.glyphs.iter().filter(|g| g.metadata == UNDERLINE);
         assert_eq!(marked.count(), 4);
+
+        let red = Span {
+            color: Some(Color::rgb(255, 0, 0)),
+            ..span("red", false)
+        };
+        let text = fonts.layout_spans(&[span("not ", false), red], &style);
+        let (line, _) = text.lines().next().unwrap();
+        let colored = line.glyphs.iter().filter(|g| g.color_opt.is_some());
+        assert_eq!(colored.count(), 3);
 
         let two = TextStyle {
             max_lines: 2,

@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chick_ui::Span;
-
-use crate::icon::Picture;
+use chick_ui::icon::Picture;
 
 /// The action for a click on the notification itself.
 pub const DEFAULT_ACTION: &str = "default";

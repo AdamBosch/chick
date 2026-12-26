@@ -103,6 +103,8 @@
 mod app;
 mod canvas;
 mod handlers;
+#[cfg(feature = "icons")]
+pub mod icon;
 mod input;
 mod output;
 mod scale;

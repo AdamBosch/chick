@@ -8,9 +8,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Finding and decoding icons. Off by default, because it brings in many crates.
+icons = ["dep:image", "dep:resvg"]
+
 [dependencies]
 chick-common.workspace = true
 cosmic-text.workspace = true
+image = { workspace = true, optional = true }
+resvg = { workspace = true, optional = true }
 smithay-client-toolkit.workspace = true
 thiserror.workspace = true
 tiny-skia.workspace = true

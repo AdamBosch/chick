@@ -38,6 +38,7 @@ pub struct Ui<A: App> {
     pub(crate) seat_state: SeatState,
     pub(crate) seats: Vec<Seat>,
     pub(crate) last_press: Option<(WlSeat, u32)>,
+    pub(crate) last_key_press: Option<(WlSeat, u32)>,
     pub(crate) compositor: CompositorState,
     pub(crate) shm: Shm,
     layer_shell: Option<LayerShell>,
@@ -73,6 +74,7 @@ impl<A: App> Ui<A> {
             seat_state: SeatState::new(&globals, qh),
             seats: Vec::new(),
             last_press: None,
+            last_key_press: None,
             compositor,
             shm,
             layer_shell: LayerShell::bind(&globals, qh).ok(),
@@ -137,6 +139,13 @@ impl<A: App> Ui<A> {
     /// that want proof that the user did something.
     pub fn last_press(&self) -> Option<(&WlSeat, u32)> {
         self.last_press
+            .as_ref()
+            .map(|(seat, serial)| (seat, *serial))
+    }
+
+    /// Like [`last_press`](Self::last_press), for the last key.
+    pub fn last_key_press(&self) -> Option<(&WlSeat, u32)> {
+        self.last_key_press
             .as_ref()
             .map(|(seat, serial)| (seat, *serial))
     }

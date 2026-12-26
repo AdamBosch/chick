@@ -25,6 +25,7 @@ use calloop::timer::{TimeoutAction, Timer};
 use chick_common::config::{ConfigError, load_file};
 use chick_common::theme::Theme;
 use chick_common::{logging, paths};
+use chick_ui::icon::Loader;
 use chick_ui::{
     App, BTN_LEFT, BTN_RIGHT, Canvas, CursorIcon, Fonts, Layer, LayerOptions, Margin, Output,
     PointerEvent, PointerKind, SurfaceId, Ui,
@@ -32,7 +33,6 @@ use chick_ui::{
 
 use crate::activation::Activation;
 use crate::config::Config;
-use crate::icon::Loader;
 use crate::popup::{Stack, Target};
 use crate::service::{Request, Shared};
 use crate::store::{DEFAULT_ACTION, Reason, Store};

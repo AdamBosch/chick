@@ -62,6 +62,7 @@ impl Parser {
             bold: self.bold > 0,
             italic: self.italic > 0,
             underline: self.underline > 0,
+            ..Span::default()
         };
         let look = |span: &Span| (span.bold, span.italic, span.underline);
         match self.spans.last_mut() {

@@ -39,6 +39,12 @@ pub fn runtime_dir() -> Result<PathBuf, PathError> {
     runtime(env)
 }
 
+/// Where programs install shared data, such as icons, the most important first:
+/// `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`, or their defaults.
+pub fn data_dirs() -> Vec<PathBuf> {
+    data(env)
+}
+
 fn env(name: &str) -> Option<OsString> {
     std::env::var_os(name)
 }
@@ -63,6 +69,15 @@ fn runtime(env: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, PathError>
     absolute(env, "XDG_RUNTIME_DIR")
         .map(|base| base.join(APP_DIR))
         .ok_or(PathError::NoRuntimeDir)
+}
+
+fn data(env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let home = absolute(&env, "XDG_DATA_HOME")
+        .or_else(|| absolute(&env, "HOME").map(|home| home.join(".local/share")));
+    let shared = env("XDG_DATA_DIRS").filter(|value| !value.is_empty());
+    let shared = shared.unwrap_or("/usr/local/share:/usr/share".into());
+    let shared = std::env::split_paths(&shared).filter(|path| path.is_absolute());
+    home.into_iter().chain(shared).collect()
 }
 
 #[cfg(test)]
@@ -104,6 +119,17 @@ mod tests {
             runtime(fake(&[("HOME", "/home/me")])),
             Err(PathError::NoRuntimeDir)
         );
+    }
+
+    #[test]
+    fn data_dirs_start_at_home() {
+        let paths = |vars: &[(&str, &str)]| data(fake(vars));
+        assert_eq!(
+            paths(&[("HOME", "/me")]),
+            ["/me/.local/share", "/usr/local/share", "/usr/share"].map(PathBuf::from)
+        );
+        let vars = [("XDG_DATA_HOME", "/data"), ("XDG_DATA_DIRS", "/a:b:/c")];
+        assert_eq!(paths(&vars), ["/data", "/a", "/c"].map(PathBuf::from));
     }
 
     #[test]

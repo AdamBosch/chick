@@ -199,6 +199,10 @@ impl<'a> Canvas<'a> {
             // Whole pixels, or horizontal strokes get blurry.
             let baseline = ((y + line.line_y) * self.scale).round();
             for glyph in line.glyphs {
+                let color = glyph.color_opt.map_or(color, |own| {
+                    let [r, g, b, a] = own.as_rgba();
+                    Color { r, g, b, a }
+                });
                 if glyph.metadata == UNDERLINE {
                     let start = x - skip + glyph.x;
                     let below = y + line.line_y + 0.12 * glyph.font_size;

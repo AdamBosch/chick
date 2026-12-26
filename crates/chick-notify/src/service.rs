@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use chick_ui::calloop::ping::Ping;
+use chick_ui::icon::{Loader, Picture};
 use zbus::fdo::RequestNameFlags;
 use zbus::object_server::SignalEmitter;
 use zbus::proxy::MethodFlags;
 use zbus::{Connection, Proxy, Structure, Variant, connection, interface};
 
-use crate::icon::{Loader, Picture, RawImage};
+use crate::icon::RawImage;
 use crate::markup;
 use crate::store::{Notification, Reason, Signal, Store, Timeout, Urgency};
 
@@ -228,14 +229,14 @@ fn read_image(image: Structure<'_>) -> Option<RawImage> {
 fn find_icon(loader: &Loader, hints: &mut Hints, app_icon: &str) -> Option<Picture> {
     let data = ["image-data", "image_data"];
     let data = data.iter().find_map(|name| hints.take_image(name));
-    data.and_then(|image| loader.raw(image))
+    data.and_then(|image| image.load(loader))
         .or_else(|| {
             let paths = ["image-path", "image_path"];
             let path = paths.iter().find_map(|name| hints.text(name))?;
             loader.named(&path)
         })
         .or_else(|| loader.named(app_icon))
-        .or_else(|| loader.raw(hints.take_image("icon_data")?))
+        .or_else(|| hints.take_image("icon_data")?.load(loader))
         .or_else(|| loader.named(&hints.text("desktop-entry")?))
 }
 
