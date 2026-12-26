@@ -4,6 +4,7 @@ pub mod binds;
 pub mod drag;
 pub mod pressed;
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use smithay::backend::input::{
@@ -15,6 +16,7 @@ use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 
+use crate::input::binds::Binds;
 use crate::layout::{Mode, Rect, confine};
 use crate::state::State;
 use chick_ipc::Action;
@@ -106,7 +108,8 @@ impl State {
                 Press::Terminal(number)
             } else if this.backend.is_nested() && all == [true; 3] && symbol == Some(Keysym::o) {
                 Press::Plug
-            } else if let Some(action) = symbol.and_then(|symbol| this.binds.get(modifiers, symbol))
+            } else if let Some(action) =
+                symbol.and_then(|symbol| this.binds().get(modifiers, symbol))
                 && !this.is_locked()
             {
                 Press::Action(action.clone())
@@ -121,12 +124,26 @@ impl State {
                 if binds::repeats(&action) {
                     self.start_repeat(action.clone());
                 }
-                self.run(action);
+                self.run_bind(action);
             }
             Some(Press::Terminal(number)) => self.backend.switch_terminal(number),
             Some(Press::Plug) => self.plug_output(),
             None => {}
         }
+    }
+
+    fn run_bind(&mut self, action: Action) {
+        let text = action.to_string();
+        if let Err(error) = self.run(action) {
+            tracing::warn!("`{text}`: {error}");
+        }
+    }
+
+    /// The key bindings in use.
+    pub fn binds(&self) -> &Binds {
+        // The mode always exists.
+        static NONE: LazyLock<Binds> = LazyLock::new(|| Binds::empty(binds::Modifier::Super));
+        self.modes.get(&self.mode).unwrap_or(&NONE)
     }
 
     fn start_repeat(&mut self, action: Action) {
@@ -137,7 +154,7 @@ impl State {
         let pause = Duration::from_secs(1) / u32::from(input.repeat_rate);
         let timer = Timer::from_duration(Duration::from_millis(input.repeat_delay.into()));
         let result = self.loop_handle.insert_source(timer, move |_, (), state| {
-            state.run(action.clone());
+            state.run_bind(action.clone());
             TimeoutAction::ToDuration(pause)
         });
         match result {

@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, de};
 
 use crate::input::binds::{Binds, Chord, Modifier};
 use crate::layout::{LayoutKind, ModeRequest, Options};
-use chick_ipc::{Action, ActionError};
+use chick_ipc::{Action, ActionError, DEFAULT_MODE};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -24,6 +24,9 @@ pub struct Config {
     pub outputs: HashMap<String, Output>,
     /// On top of the ones that are built in.
     pub binds: HashMap<Chord, Bind>,
+    /// Other sets of key bindings, by the name that `mode` uses.
+    #[serde(deserialize_with = "modes")]
+    pub modes: HashMap<String, HashMap<Chord, Bind>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -151,6 +154,7 @@ impl Default for Config {
             workspaces: Workspaces::default(),
             outputs: HashMap::new(),
             binds: HashMap::new(),
+            modes: HashMap::new(),
         }
     }
 }
@@ -246,20 +250,60 @@ impl Config {
         (1..=self.workspaces.count).map(home).collect()
     }
 
-    pub fn binds(&self, nested: bool) -> Binds {
+    /// All sets of key bindings, including the normal one.
+    pub fn key_modes(&self, nested: bool) -> HashMap<String, Binds> {
         let modifier = if nested {
             self.nested_mod
         } else {
             self.modifier
         };
-        let mut binds = Binds::built_in(modifier);
-        for (chord, bind) in &self.binds {
-            match bind {
-                Bind::Remove => binds.remove(chord),
-                Bind::Action(action) => binds.set(chord, action.clone()),
+        let mut modes = HashMap::from([(DEFAULT_MODE.to_owned(), self.binds(modifier))]);
+        for (name, own) in &self.modes {
+            let mut binds = Binds::empty(modifier);
+            if let Ok(chord) = "Escape".parse() {
+                // Or it could be impossible to leave it.
+                binds.set(&chord, Action::Mode(DEFAULT_MODE.to_owned()));
             }
+            change(&mut binds, own);
+            modes.insert(name.clone(), binds);
         }
+        modes
+    }
+
+    fn binds(&self, modifier: Modifier) -> Binds {
+        let mut binds = Binds::built_in(modifier);
+        change(&mut binds, &self.binds);
         binds
+    }
+}
+
+fn change(binds: &mut Binds, changes: &HashMap<Chord, Bind>) {
+    for (chord, bind) in changes {
+        match bind {
+            Bind::Remove => binds.remove(chord),
+            Bind::Action(action) => binds.set(chord, action.clone()),
+        }
+    }
+}
+
+type Modes = HashMap<String, HashMap<Chord, Bind>>;
+
+fn modes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Modes, D::Error> {
+    let modes = Modes::deserialize(deserializer)?;
+    for name in modes.keys() {
+        if name == DEFAULT_MODE {
+            return Err(de::Error::custom("the keys of this mode go into [binds]"));
+        }
+        check_name(name)?;
+    }
+    Ok(modes)
+}
+
+/// Actions have to be able to use it.
+fn check_name<E: de::Error>(name: &str) -> Result<(), E> {
+    match name.is_empty() || name.contains(char::is_whitespace) {
+        true => Err(E::custom(format!("expected a single word, not {name:?}"))),
+        false => Ok(()),
     }
 }
 
@@ -356,7 +400,7 @@ mod tests {
     fn binds_replace_and_remove_built_in_ones() {
         let text = "[binds]\n\"mod+q\" = \"quit\"\n\"mod+m\" = \"none\"";
         let config: Config = toml::from_str(text).unwrap();
-        let binds = config.binds(true);
+        let binds = &config.key_modes(true)[DEFAULT_MODE];
         let alt = ModifiersState {
             alt: true,
             ..Default::default()
@@ -364,6 +408,22 @@ mod tests {
         assert_eq!(binds.get(&alt, Keysym::q), Some(&Action::Quit));
         assert_eq!(binds.get(&alt, Keysym::m), None);
         assert!(binds.get(&alt, Keysym::n).is_some());
+    }
+
+    #[test]
+    fn modes_only_have_their_own_binds() {
+        let text = "[modes.resize]\nh = \"resize -10 0\"";
+        let config: Config = toml::from_str(text).unwrap();
+        let resize = &config.key_modes(false)["resize"];
+        let none = ModifiersState::default();
+        assert_eq!(resize.get(&none, Keysym::h), Some(&Action::Resize(-10, 0)));
+        let back = Action::Mode(DEFAULT_MODE.into());
+        assert_eq!(resize.get(&none, Keysym::Escape), Some(&back));
+        let logo = ModifiersState {
+            logo: true,
+            ..Default::default()
+        };
+        assert_eq!(resize.get(&logo, Keysym::q), None);
     }
 
     #[test]
@@ -383,6 +443,8 @@ mod tests {
             ("[outputs.A]\nscale = 0", "from 0.5 to 4.0"),
             ("[input.mouse]\nspeed = 2.0", "from -1.0 to 1.0"),
             ("nested_mod = \"hyper\"", "hyper"),
+            ("[modes.default]\nh = \"quit\"", "go into [binds]"),
+            ("[modes.\"a b\"]\nh = \"quit\"", "single word"),
         ] {
             let error = toml::from_str::<Config>(text).unwrap_err().to_string();
             assert!(error.contains(expected), "{text}: {error}");

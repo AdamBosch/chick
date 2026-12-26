@@ -39,7 +39,7 @@ The tests in `src/message.rs` show the exact JSON of every type.
 - **Client:** see the example at the top of `src/lib.rs`. Requests block for at most about 5 seconds at a time.
 - **Not chick-wm:** `ClientError::NotRunning` also means that another compositor is running. The bar should then hide what needs this crate.
 - **Event loop:** `Events` gives its file descriptor. When it is readable, call `poll` until it gives `None`. Also do that once directly after subscribing.
-- **Server:** `tests/client.rs` has a small one. `chick-wm` needs `socket_path`, `Lines` with `MAX_REQUEST`, `decode` and `encode`. It must itself create the directory with mode 0700, replace a stale socket, keep its streams non-blocking, and buffer or drop clients that do not read.
+- **Server:** `crates/chick-wm/src/ipc.rs` is the real one, `tests/client.rs` has a small one. A server needs `socket_path`, `Lines` with `MAX_REQUEST`, `decode` and `encode`. It must itself create the directory with mode 0700, replace a stale socket, keep its streams non-blocking, and buffer or drop clients that do not read.
 - **JSON output:** `encode` works on every type, so `chickctl --json` needs no other crate.
 
 ## Changing the protocol

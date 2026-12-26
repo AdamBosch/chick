@@ -1,8 +1,10 @@
 //! Everything the compositor knows, and what it does with windows.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
@@ -12,7 +14,6 @@ use smithay::backend::renderer::element::solid::SolidColorBuffer;
 use smithay::desktop::space::SpaceElement;
 use smithay::desktop::utils::under_from_surface_tree;
 use smithay::desktop::{PopupManager, Window, WindowSurfaceType};
-use smithay::input::keyboard::XkbConfig;
 use smithay::input::pointer::{CursorImageStatus, MotionEvent};
 use smithay::input::{Seat, SeatState};
 use smithay::output::Output;
@@ -35,14 +36,16 @@ use crate::config::Config;
 use crate::input::binds::Binds;
 use crate::input::drag::Drag;
 use crate::input::pressed::Pressed;
+use crate::ipc::Ipc;
 use crate::layout::{
-    Direction, Full, Mode as WindowMode, Options, Place, Rect, Workspaces, confine,
+    Direction, Full, LayoutKind, Mode as WindowMode, Options, Place, Rect, Workspaces, confine,
 };
 use crate::protocols::layer_shell::{Layer, visible_on};
 use crate::protocols::session_lock::Lock;
 use crate::protocols::{ClientState, Protocols};
+use crate::reload::keymap;
 use crate::screen::{Placed, Screen, describe, windows_on};
-use chick_ipc::{Action, LayoutTarget, Step, Toward, WorkspaceTarget};
+use chick_ipc::{Action, DEFAULT_MODE, LayoutTarget, Step, Toward, WorkspaceTarget};
 
 /// A surface, and where it starts.
 type Found = (WlSurface, Point<f64, Logical>);
@@ -63,13 +66,19 @@ pub struct State {
     pub clock: Clock<Monotonic>,
     pub started: Instant,
 
+    /// From the command line, if not the usual one.
+    pub config_path: Option<PathBuf>,
     pub config: Config,
     pub theme: Theme,
     pub options: Options,
-    pub binds: Binds,
+    /// The sets of key bindings, by name.
+    pub modes: HashMap<String, Binds>,
+    /// The set in use. It always exists.
+    pub mode: String,
 
     pub backend: Backend,
     pub protocols: Protocols,
+    pub ipc: Ipc,
     pub popups: PopupManager,
 
     pub workspaces: Workspaces<Window>,
@@ -112,17 +121,16 @@ impl State {
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&handle, "seat0");
         let input = &config.input;
-        let keyboard = XkbConfig {
-            layout: &input.keyboard_layout,
-            variant: &input.keyboard_variant,
-            options: (!input.keyboard_options.is_empty()).then(|| input.keyboard_options.clone()),
-            ..Default::default()
-        };
         let (delay, rate) = (i32::from(input.repeat_delay), i32::from(input.repeat_rate));
-        seat.add_keyboard(keyboard, delay, rate)
+        seat.add_keyboard(keymap(input), delay, rate)
             .map_err(|error| format!("cannot use the keyboard layout from the config: {error}"))?;
         seat.add_pointer();
 
+        // Everything else works without it.
+        let ipc = Ipc::listen(&socket, &loop_handle).unwrap_or_else(|error| {
+            tracing::error!("chickctl will not work: {error}");
+            Ipc::default()
+        });
         let options = config.options();
         let (layouts, homes) = (config.workspace_layouts(), config.workspace_homes());
         Ok(Self {
@@ -134,12 +142,15 @@ impl State {
             clock: Clock::new(),
             started: Instant::now(),
             workspaces: Workspaces::new(&layouts, &homes, &options),
-            binds: config.binds(backend.is_nested()),
+            modes: config.key_modes(backend.is_nested()),
+            mode: DEFAULT_MODE.to_owned(),
             options,
+            config_path: None,
             config,
             theme,
             backend,
             protocols,
+            ipc,
             popups: PopupManager::default(),
             unmapped: Vec::new(),
             layers: Vec::new(),
@@ -190,10 +201,11 @@ impl State {
         screen.map_or(Rect::new(0, 0, 1280, 720), |screen| screen.area)
     }
 
-    pub fn run(&mut self, action: Action) {
+    /// The error is for the user.
+    pub fn run(&mut self, action: Action) -> Result<(), String> {
         if self.is_locked() {
             // This includes quitting: what is behind it can be an open terminal.
-            return tracing::debug!("ignored while the screen is locked: {action}");
+            return Err("the screen is locked".to_owned());
         }
         tracing::debug!("action: {action}");
         let area = self.area();
@@ -201,16 +213,19 @@ impl State {
         match action {
             Action::Spawn(command) => {
                 self.start(OsStr::new("sh"), &["-c", &command]);
-                return;
+                return Ok(());
             }
             Action::Close => {
                 let focused = self.workspaces.active().focused();
                 if let Some(toplevel) = focused.and_then(Window::toplevel) {
                     toplevel.send_close();
                 }
-                return;
+                return Ok(());
             }
-            Action::Quit => return self.stop(),
+            Action::Quit => {
+                self.stop();
+                return Ok(());
+            }
             Action::KeyboardLayout(step) => {
                 if let Some(keyboard) = self.seat.get_keyboard() {
                     keyboard.with_xkb_state(self, |mut keyboard| match step {
@@ -218,8 +233,17 @@ impl State {
                         Step::Previous => keyboard.cycle_prev_layout(),
                     });
                 }
-                return;
+                return Ok(());
             }
+            Action::Mode(name) => {
+                if !self.modes.contains_key(&name) {
+                    return Err(format!("the config has no mode {name:?}"));
+                }
+                self.stop_repeat();
+                self.mode = name;
+                return Ok(());
+            }
+            Action::Reload => return self.reload(),
             Action::Focus(toward) => {
                 let workspace = self.workspaces.active_mut();
                 match direction(toward) {
@@ -239,11 +263,11 @@ impl State {
                 workspace.resize(width, height, area, &self.options);
             }
             Action::Workspace(target) => {
-                let index = self.workspace_index(target);
+                let index = self.workspace_index(target)?;
                 self.workspaces.show(index);
             }
             Action::MoveToWorkspace(target) => {
-                let index = self.workspace_index(target);
+                let index = self.workspace_index(target)?;
                 self.workspaces.move_focused_to(index, &self.options);
             }
             Action::Layout(target) => {
@@ -251,10 +275,10 @@ impl State {
                 let kind = match target {
                     LayoutTarget::Step(Step::Next) => workspace.kind().next(),
                     LayoutTarget::Step(Step::Previous) => workspace.kind().previous(),
-                    LayoutTarget::Name(name) => match name.parse() {
-                        Ok(kind) => kind,
-                        Err(error) => return tracing::warn!("{error}"),
-                    },
+                    LayoutTarget::Name(name) => {
+                        let kind = name.parse::<LayoutKind>();
+                        kind.map_err(|error| error.to_string())?
+                    }
                 };
                 workspace.set_kind(kind);
             }
@@ -266,14 +290,14 @@ impl State {
             Action::ToggleMaximized => self.workspaces.active_mut().toggle_full(Full::Maximized),
             Action::FocusOutput(target) => {
                 let Some(screen) = self.screen_toward(&target) else {
-                    return tracing::warn!("{}", describe(&target));
+                    return Err(describe(&target));
                 };
                 let name = screen.output.name();
                 self.workspaces.focus_output(&name);
             }
             Action::MoveToOutput(target) => {
                 let Some(screen) = self.screen_toward(&target) else {
-                    return tracing::warn!("{}", describe(&target));
+                    return Err(describe(&target));
                 };
                 let name = screen.output.name();
                 if let Some(window) = self.workspaces.active().focused().cloned() {
@@ -281,10 +305,9 @@ impl State {
                         .move_to_output(&window, &name, &self.options);
                 }
             }
-            Action::ToggleScratchpad(_)
-            | Action::MoveToScratchpad
-            | Action::Mode(_)
-            | Action::Reload => return tracing::warn!("`{action}` is not supported yet"),
+            Action::ToggleScratchpad(_) | Action::MoveToScratchpad => {
+                return Err(format!("`{action}` is not supported yet"));
+            }
         }
         // The rest is about windows.
         self.clicked_layer = None;
@@ -292,6 +315,7 @@ impl State {
         if self.workspaces.focused_output() != before.as_deref() {
             self.follow_focus();
         }
+        Ok(())
     }
 
     /// Moves the pointer to the output with the focus, if it is on another one.
@@ -330,12 +354,18 @@ impl State {
         self.backend.queue_redraw();
     }
 
-    fn workspace_index(&self, target: WorkspaceTarget) -> usize {
-        match target {
-            WorkspaceTarget::Number(number) => number.get() as usize - 1,
+    fn workspace_index(&self, target: WorkspaceTarget) -> Result<usize, String> {
+        Ok(match target {
+            WorkspaceTarget::Number(number) => {
+                let index = number.get() as usize - 1;
+                if index >= self.workspaces.all().count() {
+                    return Err(format!("there is no workspace {number}"));
+                }
+                index
+            }
             WorkspaceTarget::Step(step) => self.workspaces.step_index(step == Step::Next),
             WorkspaceTarget::Last => self.workspaces.last_index(),
-        }
+        })
     }
 
     fn border_width(&self) -> i32 {

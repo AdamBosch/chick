@@ -140,6 +140,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("mod+Right", "resize 10 0"),
     ("mod+Up", "resize 0 -50"),
     ("mod+Down", "resize 0 50"),
+    ("mod+shift+r", "reload"),
     ("mod+v", "toggle-floating"),
     ("mod+f", "toggle-maximized"),
     ("mod+shift+f", "toggle-fullscreen"),
@@ -161,12 +162,17 @@ pub struct Binds {
 }
 
 impl Binds {
-    /// The ones that exist without a config.
-    pub fn built_in(main: Modifier) -> Self {
-        let mut binds = Self {
+    /// Only the one that always quits.
+    pub fn empty(main: Modifier) -> Self {
+        Self {
             main,
             binds: HashMap::new(),
-        };
+        }
+    }
+
+    /// The ones that exist without a config.
+    pub fn built_in(main: Modifier) -> Self {
+        let mut binds = Self::empty(main);
         let numbers = (1..=9).flat_map(|number| {
             [
                 (format!("mod+{number}"), format!("workspace {number}")),

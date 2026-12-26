@@ -17,7 +17,7 @@ use smithay::input::pointer::CursorImageStatus;
 use smithay::output::Output;
 use smithay::reexports::calloop::LoopHandle;
 
-use crate::config::Config;
+use crate::config::{Config, Input};
 use crate::state::State;
 
 pub enum Backend {
@@ -29,15 +29,12 @@ pub enum Backend {
 
 /// Opens a window if there is something to show it, and otherwise takes over the
 /// virtual terminal.
-pub fn init(
-    loop_handle: &LoopHandle<'static, State>,
-    config: &Config,
-) -> Result<Backend, Box<dyn Error>> {
+pub fn init(loop_handle: &LoopHandle<'static, State>) -> Result<Backend, Box<dyn Error>> {
     let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     if is_set("WAYLAND_DISPLAY") || is_set("DISPLAY") {
         winit::init(loop_handle).map(|backend| Backend::Window(Box::new(backend)))
     } else {
-        tty::init(loop_handle, config).map(|backend| Backend::Terminal(Box::new(backend)))
+        tty::init(loop_handle).map(|backend| Backend::Terminal(Box::new(backend)))
     }
 }
 
@@ -70,6 +67,13 @@ impl Backend {
     pub fn set_leds(&mut self, leds: LedState) {
         if let Self::Terminal(terminal) = self {
             terminal.set_leds(leds);
+        }
+    }
+
+    /// Follows new settings for mice and touchpads.
+    pub fn configure_devices(&mut self, input: &Input) {
+        if let Self::Terminal(terminal) = self {
+            terminal.configure_devices(input);
         }
     }
 
@@ -139,6 +143,13 @@ impl State {
         match self.backend {
             Backend::Window(_) => self.plug_output(),
             Backend::Terminal(_) => self.scan_outputs(),
+        }
+    }
+
+    /// Follows new settings for outputs, except for their positions.
+    pub fn reconfigure_outputs(&mut self, old: &Config) {
+        if let Backend::Terminal(_) = self.backend {
+            self.reset_outputs(old);
         }
     }
 }

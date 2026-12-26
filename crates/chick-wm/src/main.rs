@@ -4,8 +4,10 @@ mod backend;
 mod config;
 mod cursor;
 mod input;
+mod ipc;
 mod layout;
 mod protocols;
+mod reload;
 mod render;
 mod screen;
 mod state;
@@ -15,12 +17,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use chick_common::theme::Theme;
-use chick_common::{config as files, logging};
+use chick_common::logging;
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::wayland_server::Display;
 
-use crate::config::Config;
 use crate::state::State;
 
 const USAGE: &str = "\
@@ -102,16 +102,14 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, Str
 }
 
 fn run(config: Option<PathBuf>, command: &[OsString]) -> Result<(), Box<dyn Error>> {
-    let config: Config = match config {
-        Some(path) => files::load_file(&path)?,
-        None => files::load(env!("CARGO_PKG_NAME"))?,
-    };
-    let theme = Theme::load()?;
+    let path = config;
+    let (config, theme) = reload::load(path.as_ref())?;
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let mut display: Display<State> = Display::new()?;
-    let backend = backend::init(&event_loop.handle(), &config)?;
+    let backend = backend::init(&event_loop.handle())?;
     let mut state = State::new(config, theme, &mut display, &event_loop, backend)?;
+    state.config_path = path;
     state.find_outputs();
     if let [program, arguments @ ..] = command {
         state.start(program, arguments);
@@ -127,6 +125,7 @@ fn run(config: Option<PathBuf>, command: &[OsString]) -> Result<(), Box<dyn Erro
             state.popups.cleanup();
             state.redraw();
             state.serve_captures();
+            state.serve_ipc();
             display.flush_clients()
         });
         if let Err(error) = result {

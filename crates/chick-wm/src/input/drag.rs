@@ -77,7 +77,7 @@ impl State {
             return false;
         };
         let grabbed = pointer.is_grabbed() || keyboard.is_grabbed();
-        if grabbed || !self.binds.is_main(&keyboard.modifier_state()) {
+        if grabbed || !self.binds().is_main(&keyboard.modifier_state()) {
             return false;
         }
         let location = pointer.current_location();

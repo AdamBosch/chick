@@ -56,6 +56,15 @@ impl<W: Clone + PartialEq> Workspace<W> {
         self.kind = kind;
     }
 
+    pub fn set_master_ratio(&mut self, ratio: f64) {
+        self.master_ratio = ratio;
+    }
+
+    /// Whether this window floats, or did before it filled the screen.
+    pub fn floats(&self, window: &W) -> bool {
+        self.floats.iter().any(|float| float.window == *window)
+    }
+
     /// Tiles first, then floating ones.
     pub fn windows(&self) -> impl Iterator<Item = &W> {
         let tiles = self.tiles.iter().map(|tile| &tile.window);

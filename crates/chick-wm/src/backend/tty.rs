@@ -34,8 +34,8 @@ use smithay::reexports::input::Libinput;
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::utils::{DeviceFd, Physical, Rectangle, Size, Transform};
 
-use super::devices::{Keyboards, configure};
-use crate::config::{Config, Output as Settings};
+use super::devices::Devices;
+use crate::config::{Config, Input, Output as Settings};
 use crate::cursor::Cursors;
 use crate::layout::{Available, choose_mode};
 use crate::render::{Element, Scene, background};
@@ -51,7 +51,7 @@ pub struct Backend {
     manager: DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>,
     renderer: GlesRenderer,
     libinput: Libinput,
-    keyboards: Keyboards,
+    devices: Devices,
     cursors: Cursors,
     /// Whether this virtual terminal is the one that is shown.
     active: bool,
@@ -71,10 +71,7 @@ struct Head {
     locked: bool,
 }
 
-pub fn init(
-    loop_handle: &LoopHandle<'static, State>,
-    config: &Config,
-) -> Result<Backend, Box<dyn Error>> {
+pub fn init(loop_handle: &LoopHandle<'static, State>) -> Result<Backend, Box<dyn Error>> {
     let (mut session, notifier) = LibSeatSession::new().map_err(|error| {
         format!("cannot get a session, which needs logind or seatd, and a free terminal: {error}")
     })?;
@@ -130,18 +127,16 @@ pub fn init(
             }
         })
         .map_err(|error| error.error)?;
-    let settings = config.input.clone();
     loop_handle
         .insert_source(
             LibinputInputBackend::new(libinput.clone()),
-            move |mut event, (), state| {
+            |event, (), state| {
                 if let super::Backend::Terminal(terminal) = &mut state.backend {
-                    match &mut event {
+                    match &event {
                         InputEvent::DeviceAdded { device } => {
-                            configure(device, &settings);
-                            terminal.keyboards.add(device);
+                            terminal.devices.add(device, &state.config.input);
                         }
-                        InputEvent::DeviceRemoved { device } => terminal.keyboards.remove(device),
+                        InputEvent::DeviceRemoved { device } => terminal.devices.remove(device),
                         _ => {}
                     }
                 }
@@ -155,7 +150,7 @@ pub fn init(
         manager,
         renderer,
         libinput,
-        keyboards: Keyboards::default(),
+        devices: Devices::default(),
         cursors: Cursors::new(),
         active: true,
         session,
@@ -233,7 +228,11 @@ impl Backend {
     }
 
     pub fn set_leds(&mut self, leds: LedState) {
-        self.keyboards.set_leds(leds);
+        self.devices.set_leds(leds);
+    }
+
+    pub fn configure_devices(&mut self, input: &Input) {
+        self.devices.configure(input);
     }
 
     pub fn switch_terminal(&mut self, number: i32) {
@@ -389,6 +388,35 @@ impl State {
                 Err(error) => tracing::error!("cannot use {info}: {error}"),
             }
         }
+    }
+
+    /// Follows new settings. An output that needs another mode is taken away, and
+    /// comes back with it.
+    pub fn reset_outputs(&mut self, old: &Config) {
+        let super::Backend::Terminal(terminal) = &mut self.backend else {
+            return;
+        };
+        let config = &self.config;
+        let settings = |config: &Config, head: &Head| {
+            let settings = config.outputs.get(&head.output.name());
+            settings.cloned().unwrap_or_default()
+        };
+        let other_mode = |head: &mut Head| settings(old, head).mode != settings(config, head).mode;
+        let gone: Vec<Head> = terminal.heads.extract_if(.., other_mode).collect();
+        for head in &mut terminal.heads {
+            let scale = settings(config, head).scale;
+            if head.output.current_scale().fractional_scale() != scale {
+                let scale = Some(Scale::Fractional(scale));
+                head.output.change_current_state(None, None, scale, None);
+            }
+        }
+        for Head { output, drm, .. } in gone {
+            drop(drm);
+            self.remove_output(&output);
+        }
+        // This also finds the ones that are turned on or off now.
+        self.scan_outputs();
+        self.restore_gamma();
     }
 
     fn on_session_event(&mut self, event: SessionEvent) {

@@ -1,6 +1,6 @@
 # ~/.config/chick/chick-wm.toml
 # Every key is optional. These are the defaults. Colours and the border width come from
-# theme.toml.
+# theme.toml. After changing them, `mod+shift+r` or `reload` applies both.
 
 mod = "super"      # what `mod` means below: super, alt, ctrl or shift
 nested_mod = "alt" # the same, when running in a window
@@ -54,3 +54,9 @@ outputs = {} # the output some belong to, such as { 1 = "HDMI-A-1", 2 = "eDP-1" 
 # "mod+Return" = "spawn foot"
 # "mod+shift+q" = "quit"
 # "mod+m" = "none"
+
+# Other sets of bindings. "mode resize" starts using this one, and "mode default" goes
+# back. Until then, only these work. Escape goes back too, unless it is set here.
+# [modes.resize]
+# h = "resize -10 0"
+# l = "resize 10 0"

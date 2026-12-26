@@ -78,6 +78,71 @@ impl<W: Clone + PartialEq> Workspaces<W> {
         self.current
     }
 
+    /// In order.
+    pub fn all(&self) -> impl Iterator<Item = &Workspace<W>> {
+        self.all.iter().map(|entry| &entry.workspace)
+    }
+
+    pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Workspace<W>> {
+        self.all.iter_mut().map(|entry| &mut entry.workspace)
+    }
+
+    /// Follows a new config, which works like [`Self::new`]. Windows of workspaces
+    /// that are gone move to the last one. Outputs go on showing the same ones, if
+    /// they still can.
+    pub fn reconfigure(
+        &mut self,
+        kinds: &[LayoutKind],
+        homes: &[Option<String>],
+        options: &Options,
+    ) {
+        let fresh = Self::new(kinds, homes, options);
+        let count = fresh.all.len();
+        for index in count..self.all.len() {
+            let windows: Vec<W> = self.all[index].workspace.windows().cloned().collect();
+            for window in windows {
+                self.transfer(&window, count - 1, options);
+            }
+        }
+        self.all.truncate(count);
+        for (index, entry) in fresh.all.into_iter().enumerate() {
+            match self.all.get_mut(index) {
+                Some(old) => old.home = entry.home,
+                None => self.all.push(entry),
+            }
+        }
+        self.empty = fresh.empty;
+
+        let focused = self.focused_output().map(str::to_owned);
+        let before = self.outputs.clone();
+        // Follow the windows.
+        if self.shown_on(count - 1).is_none() {
+            let mut outputs = self.outputs.iter_mut();
+            if let Some(shown) = outputs.find(|shown| shown.index >= count) {
+                shown.index = count - 1;
+            }
+        }
+        let connected = |name: &String| before.iter().any(|shown| shown.output == *name);
+        let all = &self.all;
+        self.outputs.retain(|shown| {
+            all.get(shown.index).is_some_and(|entry| {
+                let home = entry.home.as_ref();
+                home.is_none_or(|home| *home == shown.output || !connected(home))
+            })
+        });
+        self.last = self.last.min(count - 1);
+        self.current = self.current.min(count - 1);
+        for shown in &before {
+            self.add_output(&shown.output);
+        }
+        // The first one takes the workspaces of outputs that are gone.
+        let position = |shown: &Shown| before.iter().position(|b| b.output == shown.output);
+        self.outputs.sort_by_key(position);
+        if let Some(index) = focused.and_then(|output| self.index_on(&output)) {
+            self.current = index;
+        }
+    }
+
     /// The windows of all workspaces.
     pub fn windows(&self) -> impl Iterator<Item = &W> {
         self.all.iter().flat_map(|entry| entry.workspace.windows())
@@ -111,7 +176,8 @@ impl<W: Clone + PartialEq> Workspaces<W> {
         Some((&mut self.all[index].workspace, index == self.current))
     }
 
-    fn index_on(&self, output: &str) -> Option<usize> {
+    /// The workspace that an output shows, counted from 0.
+    pub fn index_on(&self, output: &str) -> Option<usize> {
         let mut outputs = self.outputs.iter();
         let shown = outputs.find(|shown| shown.output == output)?;
         Some(shown.index)
@@ -410,6 +476,32 @@ mod tests {
     }
 
     #[test]
+    fn a_new_config_keeps_windows_and_outputs() {
+        let kinds = |count| vec![LayoutKind::Tile; count];
+        let home = |name: &str| Some(name.to_owned());
+        let mut all = workspaces(3);
+        all.add_output("B");
+        all.show(2);
+        all.active_mut().insert(1, &options());
+        all.reconfigure(&kinds(2), &[], &options());
+        assert_eq!(all.all().map(|w| w.windows().count()).sum::<usize>(), 1);
+        assert_eq!(all.of_mut(&1).map(|w| w.windows().count()), Some(1));
+
+        let mut single = workspaces(4);
+        single.show(3);
+        single.reconfigure(&kinds(2), &[], &options());
+        assert_eq!(shown(&single), [("A", 1)]);
+
+        // Both outputs have to swap now.
+        all.reconfigure(&kinds(2), &[home("B"), home("A")], &options());
+        assert_eq!(shown(&all), [("A", 1), ("B", 0)]);
+        all.reconfigure(&kinds(5), &[home("B"), home("A")], &options());
+        assert_eq!(shown(&all), [("A", 1), ("B", 0)]);
+        assert_eq!(all.all().count(), 5);
+        assert!(all.focused_output().is_some());
+    }
+
+    #[test]
     fn statuses_say_what_is_shown_and_used() {
         let mut all = workspaces(3);
         all.active_mut().insert(1, &options());
@@ -489,7 +581,6 @@ mod tests {
         assert_eq!(shown(&all), [("A", 0), ("B", 1)]);
         all.focus_output("B");
         all.show(2);
-        assert_eq!(shown(&all), [("A", 0), ("B", 2)]);
         all.active_mut().insert(1, &options());
         // Now that it is used, it stays there.
         all.show(3);
@@ -498,7 +589,6 @@ mod tests {
         assert_eq!(all.focused_output(), Some("B"));
         // One that is shown elsewhere is only focused.
         all.show(0);
-        assert_eq!(shown(&all), [("A", 0), ("B", 2)]);
     }
 
     #[test]

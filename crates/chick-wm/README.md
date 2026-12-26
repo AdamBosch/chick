@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** in progress. Milestones 1 to 6 are done. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all, because a window has none.
+**Status:** in progress. Milestones 1 to 7 are done. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all, because a window has none.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
@@ -26,7 +26,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 4. ~~Layer shell, so the bar, wallpaper and launcher work~~ (done)
 5. ~~Real hardware: DRM, libinput, session handling, multiple monitors and hotplug~~ (done)
 6. ~~Session lock, idle notify, gamma control, data control, image capture, ext-workspace: everything the other packages use~~ (done)
-7. IPC server through `chick-ipc`, and live config reload
+7. ~~IPC server through `chick-ipc`, and live config reload~~ (done)
 8. XWayland
 9. Looks: rounded corners, blur, animations
 10. Session entry for the login manager
@@ -53,6 +53,7 @@ Built-in bindings. `mod` is `super`, or `alt` in a window, because the composito
 | `mod+shift+h/j/k/l`, or the arrows | `move left/down/up/right` |
 | `mod+shift+Tab` | `focus next` |
 | `mod+arrows` | `resize` |
+| `mod+shift+r` | `reload` |
 | `mod+v` | `toggle-floating` |
 | `mod+f`, `mod+shift+f` | `toggle-maximized`, `toggle-fullscreen` |
 | `mod+n` | `layout next` |
@@ -72,7 +73,7 @@ With the mouse, which cannot be changed yet apart from `mod`:
 Dialogs and windows with a fixed size float by themselves.
 
 Not there yet:
-- Actions for later milestones are accepted in the config, but only log a warning: scratchpads, modes and reload.
+- Actions for later milestones are accepted in the config, but only log a warning: scratchpads.
 - No rules to float certain programs, or to put them on a workspace.
 - Touchpad gestures, touchscreens and tablets do nothing. Outputs cannot be rotated.
 - While the screen is locked, no binding works, not even for the volume.
@@ -120,6 +121,11 @@ Not there yet:
 - `idle-inhibit` only counts for surfaces that can be seen, and not while locked.
 - Image capture and gamma control are written by hand, because Smithay 0.7.1 has neither. A capture session keeps its last picture, so it knows what changed, and answers at most once for each picture the output can show.
 - Like in sway and mango, every client can use all protocols, also those to capture the screen or read the clipboard.
+
+- `reload` applies everything, or nothing if there is any mistake. What an action changed, such as the layout of a workspace, stays unless that setting changed in the file. An output only goes dark for a moment if its mode changed.
+- The file is not watched, because editors save unfinished work too.
+- A mode only has its own bindings and Escape, so a typing mistake cannot trap the user in it.
+- `ipc.rs` never waits. It drops clients that leave more than 1 MiB unread. Events are compared with the last ones sent before each wait, so nothing else has to announce changes.
 
 ## On real hardware
 It takes over the terminal if neither `WAYLAND_DISPLAY` nor `DISPLAY` is set. It needs logind or seatd.

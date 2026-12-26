@@ -160,6 +160,19 @@ impl Bar {
             }
         }
 
+        // The config can have fewer after a reload.
+        for index in now.len()..self.workspaces.len() {
+            let handle = &self.workspaces[index];
+            if handle.is_alive() {
+                let was_on = before.get(index).and_then(|old| old.output.as_deref());
+                if let Some(group) = self.group(was_on) {
+                    group.workspace_leave(handle);
+                }
+                handle.removed();
+            }
+        }
+        self.workspaces.truncate(now.len());
+
         self.groups.retain(|(output, group)| {
             let stays = outputs.contains(output);
             if !stays && group.is_alive() {
@@ -220,7 +233,10 @@ impl Dispatch<ExtWorkspaceManagerV1, ()> for State {
                 let wanted = all.bar(manager).and_then(|bar| bar.wanted.take());
                 let number = wanted.and_then(|index| NonZeroU32::new(index as u32 + 1));
                 if let Some(number) = number {
-                    state.run(Action::Workspace(WorkspaceTarget::Number(number)));
+                    let action = Action::Workspace(WorkspaceTarget::Number(number));
+                    if let Err(error) = state.run(action) {
+                        tracing::debug!("a bar cannot switch the workspace: {error}");
+                    }
                 }
             }
             manager::Request::Stop => {

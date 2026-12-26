@@ -5,19 +5,27 @@ use smithay::reexports::input::{AccelProfile, Device, DeviceCapability, Led};
 
 use crate::config::{Acceleration, Input};
 
-/// Keyboards with lights, such as for caps lock.
+/// Everything that is plugged in.
 #[derive(Default)]
-pub struct Keyboards {
+pub struct Devices {
     devices: Vec<Device>,
+    /// Lights on keyboards, such as for caps lock.
     leds: LedState,
 }
 
-impl Keyboards {
-    pub fn add(&mut self, device: &Device) {
+impl Devices {
+    pub fn add(&mut self, device: &Device, input: &Input) {
+        let mut device = device.clone();
+        configure(&mut device, input);
         if device.has_capability(DeviceCapability::Keyboard) {
-            let mut device = device.clone();
             device.led_update(Led::from(self.leds));
-            self.devices.push(device);
+        }
+        self.devices.push(device);
+    }
+
+    pub fn configure(&mut self, input: &Input) {
+        for device in &mut self.devices {
+            configure(device, input);
         }
     }
 
@@ -28,13 +36,15 @@ impl Keyboards {
     pub fn set_leds(&mut self, leds: LedState) {
         self.leds = leds;
         for device in &mut self.devices {
-            device.led_update(Led::from(leds));
+            if device.has_capability(DeviceCapability::Keyboard) {
+                device.led_update(Led::from(leds));
+            }
         }
     }
 }
 
-/// Applies the config to a device that was just plugged in.
-pub fn configure(device: &mut Device, input: &Input) {
+/// Applies the config to a device.
+fn configure(device: &mut Device, input: &Input) {
     if !device.has_capability(DeviceCapability::Pointer) {
         return;
     }
