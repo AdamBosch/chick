@@ -1,7 +1,7 @@
 //! Text from other programs: the small HTML-like markup of the notification
 //! specification, and limits on what gets through.
 
-use chick_ui::Span;
+use crate::Span;
 
 /// Removes what cannot be shown, and everything after `limit` characters,
 /// since layout takes long for huge texts.

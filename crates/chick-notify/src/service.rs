@@ -13,8 +13,8 @@ use zbus::proxy::MethodFlags;
 use zbus::{Connection, Proxy, Structure, Variant, connection, interface};
 
 use crate::icon::RawImage;
-use crate::markup;
 use crate::store::{Notification, Reason, Signal, Store, Timeout, Urgency};
+use chick_ui::markup;
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";

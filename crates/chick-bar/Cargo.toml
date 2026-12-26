@@ -10,5 +10,19 @@ workspace = true
 
 [dependencies]
 chick-common.workspace = true
-chick-ipc.workspace = true
 chick-ui.workspace = true
+futures-core.workspace = true
+jiff.workspace = true
+libpulse-binding.workspace = true
+rustix = { workspace = true, features = ["net"] }
+serde.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+tracing.workspace = true
+zbus = { workspace = true, features = ["service"] }
+
+[dev-dependencies]
+toml.workspace = true
+wayland-protocols.workspace = true
+wayland-protocols-wlr.workspace = true
+wayland-server.workspace = true
