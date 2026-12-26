@@ -1,11 +1,12 @@
 //! The bar on one output: what it shows, and where.
 
 use chick_common::theme::{Color, Theme};
-use chick_ui::{Canvas, Fonts, Output, Rect, Span, SurfaceId, Text, TextStyle};
+use chick_ui::icon::fit;
+use chick_ui::{Canvas, Fonts, Image, Output, Rect, Span, SurfaceId, Text, TextStyle};
 
 use crate::config::{Config, Position};
 use crate::layout;
-use crate::modules::{Item, Look};
+use crate::modules::{Icon, Item, Look};
 
 /// Items of the modules that share a box, with the index of their module.
 pub type Group = Vec<(usize, Item)>;
@@ -18,6 +19,19 @@ pub struct Panel {
     /// From the last frame.
     cells: Vec<Cell>,
     texts: Vec<(Vec<Span>, Text)>,
+    pictures: Vec<Picture>,
+}
+
+/// Between an icon and the text after it.
+const ICON_GAP: f32 = 6.0;
+
+/// An icon in the pixels it covers.
+struct Picture {
+    icon: Icon,
+    scale: f32,
+    color: Color,
+    /// `None` if it cannot be drawn.
+    image: Option<Image>,
 }
 
 /// Where an item is.
@@ -39,6 +53,7 @@ impl Panel {
             parts: Default::default(),
             cells: Vec::new(),
             texts: Vec::new(),
+            pictures: Vec::new(),
         }
     }
 
@@ -84,10 +99,42 @@ impl Panel {
             });
         }
 
-        let mut widths = self.texts.iter().map(|(_, text)| text.width());
+        // Neither are icons resized again.
+        let mut old = std::mem::take(&mut self.pictures);
+        let items = self.parts.iter().flatten().flatten();
+        for (icon, look) in items.filter_map(|(_, item)| Some((item.icon.as_ref()?, item.look))) {
+            let (scale, color) = (canvas.scale(), ink(look, theme));
+            let is_same = |old: &Picture| (&old.icon, old.scale, old.color) == (icon, scale, color);
+            self.pictures.push(match old.iter().position(is_same) {
+                Some(index) => old.swap_remove(index),
+                None => {
+                    let size = fit(icon.picture.pixels.dimensions(), icon.size.into());
+                    Picture {
+                        icon: icon.clone(),
+                        scale,
+                        color,
+                        image: icon.picture.to_image(size, scale, color),
+                    }
+                }
+            });
+        }
+
+        let items = self.parts.iter().flatten().flatten();
+        let widths = items.zip(&self.texts).map(|((_, item), (_, text))| {
+            let icon = item.icon.as_ref().map_or(0.0, |icon| icon.size.into());
+            let gap = if item.icon.is_some() && !item.text.is_empty() {
+                ICON_GAP
+            } else {
+                0.0
+            };
+            (icon + gap, icon + gap + text.width())
+        });
+        // Where the text of each item starts, and where it ends.
+        let widths: Vec<(f32, f32)> = widths.collect();
+        let mut item_widths = widths.iter().map(|(_, width)| width);
         let box_widths = self.parts.each_ref().map(|groups| {
             let width = |group: &Group| {
-                let items: f32 = widths.by_ref().take(group.len()).sum();
+                let items: f32 = item_widths.by_ref().take(group.len()).sum();
                 items + 2.0 * pad * (group.len() + 1) as f32
             };
             groups.iter().map(width).collect::<Vec<f32>>()
@@ -97,15 +144,18 @@ impl Panel {
         let places = layout::place(width, side, gap, [left, center, right]);
 
         self.cells.clear();
-        let mut texts = self.texts.iter();
+        let mut texts = self.texts.iter().zip(&widths);
+        let mut pictures = self.pictures.iter();
         let boxes = (self.parts.iter().flatten())
             .zip(box_widths.iter().flatten())
             .zip(places.iter().flatten());
         for ((group, &width), &x) in boxes {
             let mut texts = texts.by_ref().take(group.len());
             let Some(x) = x else {
-                // The texts of a hidden box have to be skipped too.
+                // The contents of a hidden box have to be skipped too.
                 texts.for_each(drop);
+                let icons = group.iter().filter(|(_, item)| item.icon.is_some());
+                pictures.by_ref().take(icons.count()).for_each(drop);
                 continue;
             };
             let area = Rect::new(x, top, width, height);
@@ -117,8 +167,10 @@ impl Panel {
 
             let mut start = x + pad;
             let last = group.len() - 1;
-            for (index, ((module, item), (_, text))) in group.iter().zip(&mut texts).enumerate() {
-                let end = start + text.width() + 2.0 * pad;
+            for (index, ((module, item), ((_, text), (indent, content)))) in
+                group.iter().zip(&mut texts).enumerate()
+            {
+                let end = start + content + 2.0 * pad;
                 let color = match item.look {
                     Look::Selected => Some(theme.colors.surface),
                     look => fill(look, theme).filter(|_| is_list),
@@ -127,8 +179,18 @@ impl Panel {
                     let inside = Rect::new(start, top + 3.0, end - start, height - 6.0);
                     canvas.rounded_rect(inside, (radius - 3.0).max(0.0), color);
                 }
+                if item.icon.is_some()
+                    && let Some(Picture { icon, image, .. }) = pictures.next()
+                    && let Some(image) = image
+                {
+                    let side = f32::from(icon.size);
+                    let size = fit(icon.picture.pixels.dimensions(), side);
+                    let x = start + pad + (side - size.0) / 2.0;
+                    let y = top + (height - size.1) / 2.0;
+                    canvas.image(image, Rect::new(x, y, size.0, size.1));
+                }
                 let y = top + (height - text.height()) / 2.0;
-                canvas.text(fonts, text, start + pad, y, ink(item.look, theme));
+                canvas.text(fonts, text, start + pad + indent, y, ink(item.look, theme));
                 self.cells.push(Cell {
                     module: *module,
                     item: item.id,

@@ -2,13 +2,13 @@
 
 Status bar. Replaces: waybar.
 
-**Status:** usable (milestones 1 to 4 done), the tray and the keyboard layout module are missing
+**Status:** usable (milestones 1 to 5 done), the keyboard layout module is missing
 
 ## Goal
 A bar on each output, made of modules.
 
 ## Protocols and services
-`wlr-layer-shell-unstable-v1`, `ext-workspace-v1`, UPower, BlueZ, iwd and MPRIS over D-Bus, and the PulseAudio interface of PipeWire
+`wlr-layer-shell-unstable-v1`, `ext-workspace-v1`, UPower, BlueZ, iwd, MPRIS, StatusNotifierItem and `com.canonical.dbusmenu` over D-Bus, and the PulseAudio interface of PipeWire
 
 ## Modules
 | Name | Shows | Mouse |
@@ -20,6 +20,7 @@ A bar on each output, made of modules.
 | `network` | cable or Wi-Fi, details as tooltip | `on_click` |
 | `bluetooth` | on, off or connected, devices as tooltip | `on_click` |
 | `media` | what plays | click pauses, right is next, middle is previous |
+| `tray` | icons of other programs, their name as tooltip | click activates, or opens the menu if there is nothing else; right opens the menu, middle is the second action, wheel goes to the program |
 | `power` | a button | click opens a menu with `chick-launch` |
 | `custom/NAME` | fixed text, or the output of a script | `on_click`, `on_right_click` |
 
@@ -30,7 +31,7 @@ A module without its service or device is hidden.
 2. ~~Workspaces through `ext-workspace-v1`, with click to switch~~ (done)
 3. ~~Battery and `custom` (run a script, read waybar-style JSON)~~ (done)
 4. ~~Volume, microphone, network, bluetooth, media player~~ (done)
-5. Tray (StatusNotifierItem) and menus. This is large, so give it its own chat.
+5. ~~Tray (StatusNotifierItem) and menus~~ (done)
 6. Keyboard layout through `chick-ipc`, hidden on other compositors. On mango, a `custom` module does it, see `example.toml`.
 
 ## Watch out for
@@ -64,7 +65,7 @@ padding = 12             # inside the boxes
 
 left = ["workspaces"]    # modules in a list of their own share a box: [["clock", "battery"]]
 center = ["media"]
-right = ["volume", "microphone", "battery", "clock", "bluetooth", "network", "power"]
+right = ["volume", "microphone", "battery", "tray", "clock", "bluetooth", "network", "power"]
 
 [clock]                  # as for strftime
 format = "%H:%M"
@@ -84,6 +85,11 @@ on_click = ""
 players = []             # such as ["spotify"], best first, empty means any
 ignore = []
 max_length = 40          # characters
+
+[tray]
+icon_size = 16
+icon_theme = "Adwaita"
+show_passive = false     # also icons that say they have nothing to tell
 ```
 
 Tables for `custom` modules have these keys, and so does `[power]`:
@@ -106,18 +112,27 @@ The classes `muted`, `accent`, `warning` and `critical` change the colours. `tex
 - `libpulse-binding` is used for the volume. The `pipewire` crate would need far more code to find and set volumes, and clang to build.
 - iwd tells when the signal strength passes one of four limits, so nothing is polled. Only one program can ask for that at a time. With other Wi-Fi services, such as NetworkManager, there is no network name or strength.
 - Scripts run in process groups of their own, which end with the bar. One that fails runs again within 30 seconds, for example when there is no network yet after login.
+- Only one program per session keeps the list of tray icons (`watcher.rs`). The bar waits in line for that name and never takes it away: next to waybar it shows waybar's list, and it goes on with the same icons when waybar ends.
+- Every tray icon has a thread and a connection of its own, as the other services do, so a program that hangs only affects its own icon.
+- Tray programs that do not say whether they are only a menu (`ItemIsMenu`) are treated as such, because `libappindicator` leaves it out.
+- Menus are layer surfaces, because `chick-ui` has no popups. Invisible surfaces on every output catch the clicks next to them, and the menu has the keyboard while it is open. A submenu replaces the menu, with a row to go back. A module only says which menu to show (`Module::menu`), so others can have one too.
+- Not supported in the tray: icons inside menus, icons that are animations, activation tokens (a program may be unable to raise its window), and old XEmbed icons.
 - A reload starts everything over in the same process, so the bar is gone for a moment.
 - Tooltips are layer surfaces of their own that let clicks through, because `chick-ui` has no popups.
 - If a screen is too narrow, the centre is hidden first, then boxes on the left.
 - The text of `custom` modules, tooltips included, uses `chick_ui::markup`, shared with `chick-notify`.
 
 ## Testing
-`tests/bar.rs` runs the program against a fake compositor on a D-Bus of its own. It needs `dbus-daemon`. It covers outputs that come and go, drawing only on changes, workspaces, scripts, clicks, tooltips, reloading, services that start and stop (a player and a battery), and missing protocols.
+`tests/bar.rs` runs the program against a fake compositor on a D-Bus of its own. It needs `dbus-daemon`. It covers outputs that come and go, drawing only on changes, workspaces, scripts, clicks, tooltips, reloading, services that start and stop (a player and a battery), tray icons with their clicks and menus, sharing the tray with another bar and taking over from it, and missing protocols.
 
 On 2026-12-26, seen in a headless mango with a virtual pointer: scales 1 and 1.5, both positions, hotplug, tooltips, the user's weather script, and with a PipeWire of its own the wheel, muting, and the sound server going away and coming back. Five reloads left no threads or files open. While idle it did not wake up once in 10 seconds, and used about 18 MB of memory.
+
+The tray was seen on the same day in a headless mango at scale 1, on a D-Bus of its own, with two `libayatana-appindicator` programs, a virtual pointer and a virtual keyboard: icons, tooltip, menus, a check mark that changes, a submenu with 60 entries, scrolling, arrow keys, Escape, and clicks next to the menu. A second waybar on that bus could join, take over and hand back the list, and all icons stayed. Idle with two icons, it did not wake up in 10 seconds and used about 17 MB. Five reloads left no threads or files open.
 
 On the same day, for a few seconds next to waybar on the live session with two monitors: it showed the same workspaces, layout, weather, track, volume, battery, time and Wi-Fi.
 
 A second PipeWire with WirePlumber is not isolated: it sets the volumes of the real sound card. Test with a null sink and without WirePlumber.
+
+Not tried with the tray: the live session, programs made with Electron or Qt, other scales, a bar at the bottom, and several monitors.
 
 Not tried: clicks on the live session, the power menu, running on battery, connecting Bluetooth devices, a change in Wi-Fi strength, a cable, suspend, and a compositor other than mango.

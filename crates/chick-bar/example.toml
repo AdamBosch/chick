@@ -1,12 +1,14 @@
-# Matches the waybar config `config-mango`, except for the tray, which does not
-# exist yet. Copy it to ~/.config/chick/chick-bar.toml.
+# Matches the waybar config `config-mango`. Copy it to ~/.config/chick/chick-bar.toml.
 
 left = ["workspaces", ["custom/language", "custom/layout"], "custom/weather"]
 center = ["media"]
-right = ["volume", "microphone", "battery", "clock", "network", "power"]
+right = ["volume", "microphone", "battery", "tray", "clock", "network", "power"]
 
 [media]
 players = ["spotify"]
+
+[tray]
+show_passive = true
 
 # Both of these hear about changes from mango, instead of asking every second.
 [custom.language]

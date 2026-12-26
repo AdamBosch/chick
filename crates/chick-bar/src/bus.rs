@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::future::poll_fn;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 use std::time::Duration;
@@ -28,14 +29,21 @@ pub enum Bus {
 }
 
 /// Stops following when it is dropped.
-pub struct Watcher(Arc<OnceLock<Connection>>);
+pub struct Watcher(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    connection: OnceLock<Connection>,
+    /// The watcher is gone, maybe before there was a connection.
+    ended: AtomicBool,
+}
 
 /// Sends what `read` finds: at the start, after every signal that fits
 /// `signals`, and when a service called `name`, or with a name below it,
 /// starts or stops. Sends `None` if `read` fails.
 pub fn watch<T, R>(
     bus: Bus,
-    name: &'static str,
+    name: impl Into<String>,
     signals: MatchRule<'static>,
     states: Sender<Option<T>>,
     read: R,
@@ -44,8 +52,10 @@ where
     T: Send + 'static,
     R: AsyncFn(&Connection) -> zbus::Result<Option<T>> + Send + 'static,
 {
-    let shared = Arc::new(OnceLock::new());
-    let connected = shared.clone();
+    let name = name.into();
+    let thread = std::thread::Builder::new().name(name.clone());
+    let watcher = Arc::new(Shared::default());
+    let shared = watcher.clone();
     let run = move || {
         let result = zbus::block_on(async {
             let builder = match bus {
@@ -53,8 +63,11 @@ where
                 Bus::Session => connection::Builder::session(),
             };
             let connection = builder.method_timeout(TIMEOUT).build().await?;
-            let _ = connected.set(connection.clone());
-            follow(&connection, name, signals, &states, read).await
+            let _ = shared.connection.set(connection.clone());
+            if shared.ended.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            follow(&connection, &name, signals, &states, read).await
         });
         if let Err(error) = result {
             tracing::error!("cannot follow {name}: {error}");
@@ -62,14 +75,14 @@ where
             let _ = states.send(None);
         }
     };
-    std::thread::Builder::new().name(name.into()).spawn(run)?;
-    Ok(Watcher(shared))
+    thread.spawn(run)?;
+    Ok(Watcher(watcher))
 }
 
 /// Runs until the connection or the receiver is gone.
 async fn follow<T, R>(
     connection: &Connection,
-    name: &'static str,
+    name: &str,
     signals: MatchRule<'static>,
     states: &Sender<Option<T>>,
     read: R,
@@ -82,7 +95,7 @@ where
         .sender("org.freedesktop.DBus")
         .interface("org.freedesktop.DBus")
         .member("NameOwnerChanged")
-        .arg0ns(name)
+        .arg0ns(name.to_owned())
         .build()?;
     let mut streams = [
         MessageStream::for_match_rule(signals, connection, None).await?,
@@ -124,32 +137,48 @@ async fn any_message(streams: &mut [MessageStream]) -> bool {
 }
 
 impl Watcher {
-    /// Calls a method without arguments. Does not wait for the answer.
-    pub fn call(
+    /// Calls a method. Does not wait for the answer.
+    pub fn call<B>(&self, place: Place, method: &'static str, body: B)
+    where
+        B: serde::Serialize + zbus::DynamicType + Send + 'static,
+    {
+        self.call_then(place, method, body, move |result| {
+            if let Err(error) = result {
+                tracing::warn!("{method} failed: {error}");
+            }
+        });
+    }
+
+    /// Like [`call`](Self::call). `then` gets the result, on another thread.
+    pub fn call_then<B>(
         &self,
-        service: String,
-        path: &'static str,
-        interface: &'static str,
+        (service, path, interface): Place,
         method: &'static str,
-    ) {
-        let Some(connection) = self.0.get().cloned() else {
+        body: B,
+        then: impl FnOnce(zbus::Result<()>) + Send + 'static,
+    ) where
+        B: serde::Serialize + zbus::DynamicType + Send + 'static,
+    {
+        let Some(connection) = self.0.connection.get().cloned() else {
             return;
         };
         in_background(move || {
             let call = async {
                 let proxy = Proxy::new(&connection, service, path, interface).await?;
-                proxy.call_method(method, &()).await
+                proxy.call_method(method, &body).await.map(drop)
             };
-            if let Err(error) = zbus::block_on(call) {
-                tracing::warn!("{method} failed: {error}");
-            }
+            then(zbus::block_on(call));
         });
     }
 }
 
+/// A service, a path and an interface.
+pub type Place = (String, String, &'static str);
+
 impl Drop for Watcher {
     fn drop(&mut self) {
-        if let Some(connection) = self.0.get().cloned() {
+        self.0.ended.store(true, Ordering::SeqCst);
+        if let Some(connection) = self.0.connection.get().cloned() {
             // This ends the streams, and with them the thread.
             in_background(move || {
                 let _ = zbus::block_on(connection.close());
@@ -158,7 +187,7 @@ impl Drop for Watcher {
     }
 }
 
-fn in_background(work: impl FnOnce() + Send + 'static) {
+pub fn in_background(work: impl FnOnce() + Send + 'static) {
     if let Err(error) = std::thread::Builder::new().spawn(work) {
         tracing::error!("cannot start a thread: {error}");
     }

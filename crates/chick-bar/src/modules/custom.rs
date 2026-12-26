@@ -176,6 +176,7 @@ impl Module for Custom {
             text: self.output.text.clone(),
             look: self.output.look,
             clickable,
+            ..Item::default()
         }]
     }
 

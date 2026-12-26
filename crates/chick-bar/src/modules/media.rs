@@ -176,7 +176,7 @@ impl Module for Media {
         };
         if let Some(track) = &self.track {
             let service = format!("{PREFIX}.{}", track.player);
-            self.watcher.call(service, PATH, INTERFACE, method);
+            (self.watcher).call((service, PATH.into(), INTERFACE), method, ());
         }
     }
 }

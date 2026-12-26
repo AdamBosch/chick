@@ -7,6 +7,7 @@ mod clock;
 mod custom;
 mod media;
 mod network;
+mod tray;
 pub mod workspaces;
 
 use std::any::Any;
@@ -14,16 +15,19 @@ use std::io;
 use std::marker::PhantomData;
 use std::os::fd::AsFd;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use chick_common::timer::WallTimer;
 use chick_ui::calloop::channel::{Event, Sender, channel};
 use chick_ui::calloop::generic::Generic;
 use chick_ui::calloop::{EventSource, Interest, LoopHandle, Mode, PostAction};
 use chick_ui::client::protocol::wl_output::WlOutput;
+use chick_ui::icon::Picture;
 use chick_ui::{Span, State, Ui};
 
-use crate::Bar;
 use crate::config::Config;
+use crate::dbusmenu::Entry;
+use crate::{Bar, menu};
 
 /// A part of the bar.
 ///
@@ -41,7 +45,14 @@ pub trait Module: Any {
     fn press(&mut self, _item: u32, _button: u32) {}
 
     /// Positive steps are down.
-    fn scroll(&mut self, _steps: i32) {}
+    fn scroll(&mut self, _item: u32, _steps: i32) {}
+
+    /// The menu to show, and the item it belongs to.
+    fn menu(&self) -> Option<(u32, &[Entry])> {
+        None
+    }
+
+    fn menu_event(&mut self, _event: menu::Event) {}
 }
 
 /// Something in a module that can be clicked.
@@ -49,9 +60,18 @@ pub trait Module: Any {
 pub struct Item {
     /// Chosen by the module, to know it again.
     pub id: u32,
+    /// Before the text.
+    pub icon: Option<Icon>,
     pub text: Vec<Span>,
     pub look: Look,
     pub clickable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Icon {
+    pub picture: Arc<Picture>,
+    /// Of the square it is fitted into, in logical pixels.
+    pub size: u16,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -197,6 +217,7 @@ pub fn start(
             Box::new(bluetooth::Bluetooth::start(slot, &config.bluetooth)?)
         }
         "media" => Box::new(media::Media::start(slot(index, ui), &config.media)?),
+        "tray" => Box::new(tray::Tray::start(slot(index, ui), &config.tray)?),
         "power" => custom(&config.power)?,
         _ => {
             let table = name

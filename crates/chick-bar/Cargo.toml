@@ -10,8 +10,9 @@ workspace = true
 
 [dependencies]
 chick-common.workspace = true
-chick-ui.workspace = true
+chick-ui = { workspace = true, features = ["icons"] }
 futures-core.workspace = true
+image.workspace = true
 jiff.workspace = true
 libpulse-binding.workspace = true
 rustix = { workspace = true, features = ["net"] }

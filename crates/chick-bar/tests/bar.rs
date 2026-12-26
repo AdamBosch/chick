@@ -1,6 +1,7 @@
 //! Runs the program against a fake compositor, which can move the pointer, on a
 //! D-Bus of its own. Needs `dbus-daemon`.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
@@ -31,9 +32,12 @@ use wayland_server::protocol::{
 use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, ListeningSocket, New,
 };
-use zbus::{Connection, Variant, connection, interface};
+use zbus::object_server::SignalEmitter;
+use zbus::{Connection, ObjectPath, Variant, connection, interface};
 
 const LEFT: u32 = 0x110;
+const RIGHT: u32 = 0x111;
+const MIDDLE: u32 = 0x112;
 const SCREEN_WIDTH: u32 = 1920;
 /// Inside the first box on the left, and the last one on the right.
 const FIRST: u32 = 12;
@@ -72,6 +76,12 @@ impl Screen {
     fn tooltip(&self) -> Option<&Window> {
         let mut windows = self.windows.iter();
         windows.find(|window| window.name == "chick-bar-tooltip" && window.frames > 0)
+    }
+
+    /// Only once it is drawn.
+    fn menu(&self) -> Option<&Window> {
+        let mut windows = self.windows.iter();
+        windows.find(|window| window.name == "chick-bar-menu" && window.frames > 0)
     }
 
     fn frames(&self) -> usize {
@@ -222,9 +232,13 @@ impl Desktop {
 
     /// Moves the pointer onto the first bar, at its upper edge.
     fn hover(&mut self, x: u32) {
-        let pointer = self.screen.pointer.clone().unwrap();
         let surface = self.screen.bars().next().unwrap().surface.clone();
-        pointer.enter(1, &surface, x.into(), 0.0);
+        self.enter(&surface, x, 0);
+    }
+
+    fn enter(&mut self, surface: &wl_surface::WlSurface, x: u32, y: u32) {
+        let pointer = self.screen.pointer.clone().unwrap();
+        pointer.enter(1, surface, x.into(), y.into());
         pointer.frame();
     }
 
@@ -237,13 +251,28 @@ impl Desktop {
     }
 
     fn click(&mut self, x: u32) {
+        self.click_with(LEFT, x);
+    }
+
+    fn click_with(&mut self, button: u32, x: u32) {
         self.hover(x);
+        self.press(button);
+    }
+
+    /// Clicks into the open menu, this far below its upper edge.
+    fn click_menu(&mut self, y: u32) {
+        let surface = self.screen.menu().unwrap().surface.clone();
+        self.enter(&surface, 30, y);
+        self.press(LEFT);
+    }
+
+    fn press(&mut self, button: u32) {
         let pointer = self.screen.pointer.clone().unwrap();
         for state in [
             wl_pointer::ButtonState::Pressed,
             wl_pointer::ButtonState::Released,
         ] {
-            pointer.button(2, 0, LEFT, state);
+            pointer.button(2, 0, button, state);
             pointer.frame();
         }
         self.settle();
@@ -465,7 +494,7 @@ impl Player {
     }
 
     #[zbus(property)]
-    fn metadata(&self) -> std::collections::HashMap<&'static str, Variant<'static>> {
+    fn metadata(&self) -> HashMap<&'static str, Variant<'static>> {
         [("xesam:title", Variant::from("Song"))].into()
     }
 }
@@ -568,6 +597,288 @@ fn follows_services_that_come_and_go() {
     assert!(called.try_recv().is_err());
 }
 
+/// A program with an icon, that reports what is done to it.
+struct TrayItem {
+    calls: Sender<String>,
+    status: &'static str,
+}
+
+#[interface(name = "org.kde.StatusNotifierItem")]
+impl TrayItem {
+    fn activate(&self, _x: i32, _y: i32) {
+        self.calls.send("Activate".into()).unwrap();
+    }
+
+    fn secondary_activate(&self, _x: i32, _y: i32) {
+        self.calls.send("SecondaryActivate".into()).unwrap();
+    }
+
+    #[zbus(property)]
+    fn status(&self) -> &'static str {
+        self.status
+    }
+
+    #[zbus(property)]
+    fn title(&self) -> &'static str {
+        "Program"
+    }
+
+    #[zbus(property)]
+    fn item_is_menu(&self) -> bool {
+        false
+    }
+
+    #[zbus(property)]
+    fn menu(&self) -> ObjectPath<'static> {
+        ObjectPath::try_from("/Menu").unwrap()
+    }
+
+    #[zbus(property)]
+    fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
+        vec![(2, 2, vec![255; 16])]
+    }
+
+    #[zbus(signal)]
+    async fn new_status(emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
+}
+
+struct TrayMenu(Sender<String>);
+
+type Node = (
+    i32,
+    HashMap<&'static str, Variant<'static>>,
+    Vec<Variant<'static>>,
+);
+
+#[interface(name = "com.canonical.dbusmenu")]
+impl TrayMenu {
+    fn about_to_show(&self, id: i32) -> bool {
+        self.0.send(format!("AboutToShow {id}")).unwrap();
+        false
+    }
+
+    /// Two entries, of which the second has a submenu with one.
+    fn get_layout(&self, _parent: i32, _depth: i32, _names: Vec<String>) -> (u32, Node) {
+        let node = |id: i32, label: &'static str, children: Vec<Variant<'static>>| -> Node {
+            let mut values = HashMap::from([("label", Variant::from(label))]);
+            if !children.is_empty() {
+                values.insert("children-display", "submenu".into());
+            }
+            (id, values, children)
+        };
+        let inner = Variant::from(node(3, "Inner", vec![]));
+        let entries = [node(1, "First", vec![]), node(2, "Second", vec![inner])];
+        (1, node(0, "", entries.map(Variant::from).into()))
+    }
+
+    fn event(&self, id: i32, event: &str, _data: Variant<'_>, _time: u32) {
+        self.0.send(format!("{event} {id}")).unwrap();
+    }
+}
+
+const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+
+fn offer_item(address: &str) -> (Connection, Receiver<String>) {
+    let (calls, called) = channel();
+    let item = TrayItem {
+        calls: calls.clone(),
+        status: "Active",
+    };
+    let connection = zbus::block_on(async {
+        connection::Builder::address(address)
+            .serve_at("/StatusNotifierItem", item)
+            .serve_at("/Menu", TrayMenu(calls))
+            .build()
+            .await
+            .unwrap()
+    });
+    (connection, called)
+}
+
+fn register(connection: &Connection) {
+    let body = (connection.unique_name().unwrap().as_str(),);
+    let call = connection.call_method(
+        Some(WATCHER),
+        "/StatusNotifierWatcher",
+        Some(WATCHER),
+        "RegisterStatusNotifierItem",
+        &body,
+    );
+    zbus::block_on(call).unwrap();
+}
+
+/// Who keeps the list of tray icons.
+fn watcher_owner(connection: &Connection) -> Option<String> {
+    let call = connection.call_method(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"),
+        "GetNameOwner",
+        &(WATCHER,),
+    );
+    let answer = zbus::block_on(call).ok()?;
+    Some(answer.body().deserialize::<String>().unwrap())
+}
+
+const TRAY: &str = "left = ['tray']\ncenter = []\nright = []";
+
+#[test]
+fn shows_tray_icons_and_their_menus() {
+    let mut desktop = Desktop::new("tray").with_layer_shell();
+    desktop.plug_in();
+    desktop.start_bus();
+    desktop.start(TRAY);
+
+    let (connection, called) = offer_item(&desktop.bus_address());
+    let start = Instant::now();
+    while watcher_owner(&connection).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no watcher");
+        desktop.serve();
+    }
+    let frames = desktop.screen.frames();
+    register(&connection);
+    desktop.wait_until("icon", |screen| screen.frames() > frames);
+    desktop.settle();
+    let expect = |desktop: &mut Desktop, wanted: &str| {
+        let start = Instant::now();
+        loop {
+            match called.try_recv() {
+                Ok(call) => return assert_eq!(call, wanted),
+                Err(_) => assert!(start.elapsed() < Duration::from_secs(10), "no {wanted}"),
+            }
+            desktop.serve();
+        }
+    };
+    desktop.click(FIRST);
+    expect(&mut desktop, "Activate");
+    desktop.click_with(MIDDLE, FIRST);
+    expect(&mut desktop, "SecondaryActivate");
+
+    // The menu, and an entry of it.
+    desktop.click_with(RIGHT, FIRST);
+    desktop.wait_until("menu", |screen| screen.menu().is_some());
+    expect(&mut desktop, "AboutToShow 0");
+    desktop.click_menu(16);
+    expect(&mut desktop, "clicked 1");
+    desktop.wait_until("end of the menu", |screen| screen.menu().is_none());
+
+    // A submenu, whose first row leads back.
+    desktop.click_with(RIGHT, FIRST);
+    desktop.wait_until("menu", |screen| screen.menu().is_some());
+    expect(&mut desktop, "AboutToShow 0");
+    let row = (desktop.screen.menu().unwrap().size.1 - 12) / 2;
+    desktop.click_menu(16 + row);
+    expect(&mut desktop, "AboutToShow 2");
+    desktop.click_menu(16 + row);
+    expect(&mut desktop, "clicked 3");
+
+    // A click next to the menu closes it, and so does one on the icon.
+    for on_icon in [false, true] {
+        desktop.click_with(RIGHT, FIRST);
+        desktop.wait_until("menu", |screen| screen.menu().is_some());
+        expect(&mut desktop, "AboutToShow 0");
+        if on_icon {
+            desktop.click_with(RIGHT, FIRST);
+        } else {
+            let mut windows = desktop.screen.windows.iter();
+            let outside = windows.find(|w| w.name == "chick-bar-menu-outside");
+            let surface = outside.unwrap().surface.clone();
+            desktop.enter(&surface, 500, 500);
+            desktop.press(LEFT);
+        }
+        desktop.wait_until("end of the menu", |screen| {
+            !(screen.windows.iter()).any(|w| w.name.starts_with("chick-bar-menu"))
+        });
+    }
+
+    // Nothing is drawn while nothing changes.
+    desktop.leave();
+    let frames = desktop.screen.frames();
+    desktop.settle();
+    assert_eq!(desktop.screen.frames(), frames);
+
+    // Passive icons are hidden.
+    zbus::block_on(async {
+        let server = connection.object_server();
+        let item = server.interface::<_, TrayItem>("/StatusNotifierItem");
+        let item = item.await.unwrap();
+        item.get_mut().await.status = "Passive";
+        let emitter = item.signal_emitter();
+        TrayItem::new_status(emitter, "Passive").await.unwrap();
+    });
+    desktop.wait_until("empty bar", |screen| screen.frames() > frames);
+    desktop.settle();
+    desktop.click(FIRST);
+    assert!(called.try_recv().is_err());
+}
+
+/// The list of tray icons, as another bar keeps it.
+struct OtherWatcher {
+    items: Vec<String>,
+    hosts: Sender<String>,
+}
+
+#[interface(name = "org.kde.StatusNotifierWatcher")]
+impl OtherWatcher {
+    fn register_status_notifier_host(&self, name: String) {
+        self.hosts.send(name).unwrap();
+    }
+
+    #[zbus(property)]
+    fn registered_status_notifier_items(&self) -> Vec<String> {
+        self.items.clone()
+    }
+}
+
+#[test]
+fn shares_the_tray_with_another_bar() {
+    let mut desktop = Desktop::new("two-trays").with_layer_shell();
+    desktop.plug_in();
+    desktop.start_bus();
+    let address = desktop.bus_address();
+    let (connection, called) = offer_item(&address);
+    let item = connection.unique_name().unwrap().to_string() + "/StatusNotifierItem";
+    let (hosts, host) = channel();
+    let watcher = OtherWatcher {
+        items: vec![item],
+        hosts,
+    };
+    let other = zbus::block_on(async {
+        connection::Builder::address(address.as_str())
+            .serve_at("/StatusNotifierWatcher", watcher)
+            .name(WATCHER)
+            .build()
+            .await
+            .unwrap()
+    });
+
+    desktop.start(TRAY);
+    let name = host.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(name.starts_with("org.kde.StatusNotifierHost-"), "{name}");
+    desktop.settle();
+    desktop.click(FIRST);
+    let wait = Duration::from_secs(10);
+    assert_eq!(called.recv_timeout(wait).unwrap(), "Activate");
+    let owner = other.unique_name().unwrap().to_string();
+    assert_eq!(watcher_owner(&connection), Some(owner.clone()));
+
+    // The other bar ends, and this one goes on with the same icons.
+    zbus::block_on(other.close()).unwrap();
+    let start = Instant::now();
+    while watcher_owner(&connection).is_none_or(|now| now == owner) {
+        assert!(start.elapsed() < wait, "nobody has taken over");
+        desktop.serve();
+    }
+    desktop.settle();
+    desktop.leave();
+    desktop.click(FIRST);
+    assert_eq!(called.recv_timeout(wait).unwrap(), "Activate");
+
+    let frames = desktop.screen.frames();
+    zbus::block_on(connection.close()).unwrap();
+    desktop.wait_until("empty bar", |screen| screen.frames() > frames);
+}
+
 impl Dispatch<wl_compositor::WlCompositor, ()> for Screen {
     fn request(
         _: &mut Self,
@@ -620,6 +931,7 @@ impl Dispatch<wl_surface::WlSurface, ()> for Screen {
                 if let Some(window) = window.filter(|window| !window.configured) {
                     let (width, height) = window.size;
                     let width = if width == 0 { SCREEN_WIDTH } else { width };
+                    let height = if height == 0 { 1080 } else { height };
                     window.layer.configure(1, width, height);
                     window.configured = true;
                 }

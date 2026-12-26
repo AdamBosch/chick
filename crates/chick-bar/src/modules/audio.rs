@@ -345,7 +345,7 @@ impl Module for Audio {
         }
     }
 
-    fn scroll(&mut self, steps: i32) {
+    fn scroll(&mut self, _: u32, steps: i32) {
         let by = steps.saturating_mul(-i32::from(self.step));
         self.send(Command::Change(by.clamp(-100, 100)));
     }

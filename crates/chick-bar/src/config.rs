@@ -35,6 +35,7 @@ pub struct Config {
     pub network: Command,
     pub bluetooth: Command,
     pub media: Media,
+    pub tray: Tray,
     /// A `custom` module with other defaults.
     pub power: Custom,
     pub custom: BTreeMap<String, Custom>,
@@ -95,6 +96,17 @@ pub struct Media {
     pub max_length: usize,
 }
 
+/// Icons of other programs.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tray {
+    /// In logical pixels.
+    pub icon_size: u16,
+    pub icon_theme: String,
+    /// Also those that say they have nothing to tell.
+    pub show_passive: bool,
+}
+
 /// Fixed text, or the output of a command.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -138,6 +150,7 @@ impl Default for Config {
                 "volume",
                 "microphone",
                 "battery",
+                "tray",
                 "clock",
                 "bluetooth",
                 "network",
@@ -150,6 +163,7 @@ impl Default for Config {
             network: Command::default(),
             bluetooth: Command::default(),
             media: Media::default(),
+            tray: Tray::default(),
             power: Custom {
                 text: "\u{f0425}".into(),
                 on_click: POWER_MENU.into(),
@@ -194,6 +208,16 @@ impl Default for Media {
     }
 }
 
+impl Default for Tray {
+    fn default() -> Self {
+        Self {
+            icon_size: 16,
+            icon_theme: "Adwaita".into(),
+            show_passive: false,
+        }
+    }
+}
+
 impl Entry {
     pub fn names(&self) -> &[String] {
         match self {
@@ -213,7 +237,7 @@ impl Position {
 }
 
 /// The modules there are. `custom/NAME` is for the ones users make.
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 10] = [
     "workspaces",
     "clock",
     "battery",
@@ -222,6 +246,7 @@ const NAMES: [&str; 9] = [
     "network",
     "bluetooth",
     "media",
+    "tray",
     "power",
 ];
 
@@ -240,6 +265,9 @@ impl Config {
                     None => format!("there is no module `{name}`"),
                 });
             }
+        }
+        if !(1..=256).contains(&self.tray.icon_size) {
+            return Err("tray.icon_size must be from 1 to 256".into());
         }
         for format in [&self.clock.format, &self.clock.other_format] {
             jiff::fmt::strtime::format(format, &jiff::ZonedDateTime::now())
@@ -288,6 +316,7 @@ mod tests {
         assert!(error("left = ['clok']").contains("clok"));
         assert!(error("left = ['custom/a']").contains("[custom.a]"));
         assert!(error("[clock]\nformat = '%'").contains("clock format"));
+        assert!(error("[tray]\nicon_size = 0").contains("icon_size"));
         assert!(error("[custom.a]\nexe = 'x'").contains("exe"));
     }
 }

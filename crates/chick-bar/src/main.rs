@@ -2,11 +2,14 @@
 
 mod bus;
 mod config;
+mod dbusmenu;
 mod layout;
+mod menu;
 mod modules;
 mod panel;
 mod process;
 mod tooltip;
+mod watcher;
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -24,12 +27,13 @@ use chick_ui::calloop::generic::Generic;
 use chick_ui::calloop::timer::{TimeoutAction, Timer};
 use chick_ui::calloop::{Interest, Mode, PostAction, RegistrationToken};
 use chick_ui::{
-    Anchor, App, Canvas, CursorIcon, Fonts, LayerOptions, Output, PointerEvent, PointerKind,
-    Scroll, State, SurfaceId, Ui,
+    Anchor, App, Canvas, CursorIcon, Fonts, KeyboardEvent, LayerOptions, Output, PointerEvent,
+    PointerKind, Scroll, State, SurfaceId, Ui,
 };
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::config::{Config, Entry};
+use crate::menu::Menu;
 use crate::modules::Module;
 use crate::panel::{Cell, Group, Panel};
 use crate::tooltip::Tooltip;
@@ -62,6 +66,9 @@ struct Bar {
     panels: Vec<Panel>,
     pointer: Option<Pointer>,
     tooltip: Option<Tooltip>,
+    menu: Option<Menu>,
+    /// The bar and the item of the last click, which is where a menu opens.
+    clicked: Option<(SurfaceId, Cell)>,
     /// Opens the next tooltip.
     timer: Option<RegistrationToken>,
     /// Set when the program should start over with other settings.
@@ -130,6 +137,8 @@ impl Bar {
             panels: Vec::new(),
             pointer: None,
             tooltip: None,
+            menu: None,
+            clicked: None,
             timer: None,
             next: None,
             settings,
@@ -186,6 +195,86 @@ impl Bar {
                 self.show_tooltip(ui);
             }
         }
+        self.refresh_menu(ui);
+    }
+
+    /// Opens, changes or closes the menu, as the modules want it.
+    fn refresh_menu(&mut self, ui: &mut Ui<Self>) {
+        let mut modules = self.modules.iter().enumerate();
+        let wanted = modules.find_map(|(index, module)| {
+            let (item, entries) = module.menu()?;
+            Some((index, item, entries))
+        });
+        let Some((module, item, entries)) = wanted else {
+            if let Some(menu) = self.menu.take() {
+                menu.close(ui);
+            }
+            return;
+        };
+        if let Some(menu) = &mut self.menu
+            && (menu.cell.module, menu.cell.item) == (module, item)
+        {
+            if menu.entries != entries {
+                menu.update(ui, &mut self.fonts, entries.to_vec());
+            }
+            return;
+        }
+        let entries = entries.to_vec();
+        if let Some(menu) = self.menu.take() {
+            menu.close(ui);
+        }
+        self.hide_tooltip(ui);
+        let clicked = self
+            .clicked
+            .filter(|(_, c)| (c.module, c.item) == (module, item));
+        self.menu = clicked.and_then(|(bar, cell)| {
+            let panel = self.panels.iter().find(|panel| panel.surface == bar)?;
+            let place = (bar, &panel.output);
+            let config = &self.settings.config;
+            Menu::open(ui, &mut self.fonts, config, place, cell, entries)
+        });
+        if self.menu.is_none() {
+            // The bar is gone.
+            self.modules[module].menu_event(menu::Event::Closed);
+        }
+    }
+
+    /// Tells the module of the menu what the user did.
+    fn menu_event(&mut self, ui: &mut Ui<Self>, event: Option<menu::Event>) {
+        if let (Some(menu), Some(event)) = (&self.menu, event) {
+            self.modules[menu.cell.module].menu_event(event);
+            self.refresh(ui);
+        }
+    }
+
+    /// For the menu, and for the surfaces around it.
+    fn menu_pointer(&mut self, ui: &mut Ui<Self>, surface: SurfaceId, event: PointerEvent) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        if menu.surface != surface {
+            if let PointerKind::Press(_) = event.kind {
+                self.menu_event(ui, Some(menu::Event::Closed));
+            }
+            return;
+        }
+        let mut changed = match event.kind {
+            PointerKind::Scroll(scroll) => match scroll.clicks.1 {
+                0.0 => menu.scroll_by(scroll.pixels.1 as f32),
+                clicks => menu.scroll_rows(clicks as f32),
+            },
+            _ => false,
+        };
+        let position = (event.kind != PointerKind::Leave).then_some(event.position);
+        changed |= menu.hover(position);
+        if changed {
+            ui.redraw(surface);
+        }
+        // Not when it is pressed, or a window below would get the release.
+        if let PointerKind::Release(_) = event.kind {
+            let event = menu.choose(ui, &mut self.fonts);
+            self.menu_event(ui, event);
+        }
     }
 
     /// The bar and the item below the pointer.
@@ -201,6 +290,9 @@ impl Bar {
             return;
         };
         let (bar, output) = (panel.surface, panel.output.clone());
+        if self.menu.is_some() {
+            return;
+        }
         if let Some(spans) = self.modules[cell.module].tooltip(cell.item) {
             let place = (bar, &output);
             let config = &self.settings.config;
@@ -248,7 +340,7 @@ impl Bar {
         let whole = pointer.scrolled.trunc();
         pointer.scrolled -= whole;
         if whole != 0.0 {
-            self.modules[cell.module].scroll(whole as i32);
+            self.modules[cell.module].scroll(cell.item, whole as i32);
             self.refresh(ui);
         }
     }
@@ -309,6 +401,10 @@ impl App for Bar {
         if self.tooltip.as_ref().is_some_and(of_surface) {
             self.hide_tooltip(ui);
         }
+        let of_menu = |menu: &Menu| menu.has(surface) || menu.bar == surface;
+        if self.menu.as_ref().is_some_and(of_menu) {
+            self.menu_event(ui, Some(menu::Event::Closed));
+        }
     }
 
     fn draw(&mut self, surface: SurfaceId, canvas: &mut Canvas) {
@@ -316,12 +412,17 @@ impl App for Bar {
         let fonts = &mut self.fonts;
         if let Some(tooltip) = self.tooltip.as_ref().filter(|t| t.surface == surface) {
             tooltip.draw(canvas, fonts, theme);
+        } else if let Some(menu) = self.menu.as_ref().filter(|m| m.surface == surface) {
+            menu.draw(canvas, fonts, theme);
         } else if let Some(panel) = self.panels.iter_mut().find(|p| p.surface == surface) {
             panel.draw(canvas, fonts, config, theme);
         }
     }
 
     fn pointer(&mut self, ui: &mut Ui<Self>, surface: SurfaceId, event: PointerEvent) {
+        if self.menu.as_ref().is_some_and(|menu| menu.has(surface)) {
+            return self.menu_pointer(ui, surface, event);
+        }
         let before = self.hovered().map(|(panel, cell)| (panel.surface, cell));
         if event.kind == PointerKind::Leave {
             self.pointer = None;
@@ -350,14 +451,37 @@ impl App for Bar {
             }
         }
         match (event.kind, now) {
-            (PointerKind::Press(button), Some((_, cell))) => {
+            (PointerKind::Press(button), now) => {
                 self.hide_tooltip(ui);
+                let open = self.menu.as_ref().map(|menu| (menu.bar, menu.cell));
+                self.menu_event(ui, Some(menu::Event::Closed));
+                // A second click only closes the menu.
+                let place = |(bar, cell): (SurfaceId, Cell)| (bar, cell.module, cell.item);
+                let Some((_, cell)) = now.filter(|&now| open.map(place) != Some(place(now))) else {
+                    return;
+                };
+                self.clicked = now;
                 self.modules[cell.module].press(cell.item, button);
                 self.refresh(ui);
             }
             (PointerKind::Scroll(scroll), _) => self.scroll(ui, scroll),
             _ => {}
         }
+    }
+
+    fn keyboard(&mut self, ui: &mut Ui<Self>, _: SurfaceId, event: KeyboardEvent) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        let event = match event {
+            KeyboardEvent::Press(key) | KeyboardEvent::Repeat(key) => {
+                menu.key(ui, &mut self.fonts, key.keysym)
+            }
+            // The user went elsewhere, or the session was locked.
+            KeyboardEvent::Leave => Some(menu::Event::Closed),
+            _ => None,
+        };
+        self.menu_event(ui, event);
     }
 }
 
