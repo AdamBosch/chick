@@ -2,7 +2,7 @@
 
 Screen locker. Replaces: hyprlock, swaylock.
 
-**Status:** usable (milestones 1 to 4 done). Tested only in a headless mango with a stand-in password check: not yet with a real password or on a real session
+**Status:** usable (milestones 1 to 4 done). On 2026-12-26 the user locked and unlocked the real `chick-wm` session with it. A real suspend is not tried
 
 ## Goal
 Lock the session securely. **Security beats looks in every trade-off here.**
@@ -67,7 +67,7 @@ Escape, Ctrl+U and Ctrl+Backspace clear what was typed. A half-typed password is
 - The mark on the ring moves for each key, but does not tell how many characters there are.
 
 ## Tested
-After these tests, the PAM and password code moved to `chick-common` for `chick-greet`. The unit tests pass, but unlocking was not tried again since.
+After these tests, the PAM and password code moved to `chick-common` for `chick-greet`. Since then, the user locked and unlocked the real `chick-wm` session, with `chick-idle` running and the shipped PAM file, and reported that it works.
 
 On 2026-12-26 in a headless mango, with a stand-in for `/etc/pam.d` (through `bwrap`) that accepted one test password:
 - Wrong passwords did not unlock, the right one did. After `SIGKILL` the screen stayed covered, and a new locker could take over.
@@ -75,7 +75,9 @@ On 2026-12-26 in a headless mango, with a stand-in for `/etc/pam.d` (through `bw
 - The newline on `--ready-fd` arrived. A second locker was refused and wrote an error.
 - No CPU use in 3 seconds. A typed password was gone from memory after the check.
 
-Not tried: the shipped PAM file with a real password, a real session, `chick-idle` starting it, a real suspend, and compositors other than mango.
+Also seen in a nested `chick-wm`: the lock screen, the newline on `--ready-fd`, and that the screen stays locked after `SIGKILL`.
+
+Not tried: a real suspend, unplugging a monitor on the real session, and compositors other than mango and `chick-wm`.
 
 ## Security review
 On 2026-12-26 the chat that wrote this re-read the whole change, including the lock code in `chick-ui`. It found no way past the lock, but three ways to be shut out, all fixed:

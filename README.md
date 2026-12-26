@@ -13,7 +13,7 @@ Work in progress: the table below shows what is built. Each package has a README
 | 3 | [chick-paper](crates/chick-paper/README.md) | Wallpaper daemon | hyprpaper, swaybg | usable |
 | 4 | [chick-sunset](crates/chick-sunset/README.md) | Night light daemon | hyprsunset, gammastep | usable |
 | 5 | [chick-idle](crates/chick-idle/README.md) | Idle daemon | hypridle, swayidle | usable |
-| 6 | [chick-lock](crates/chick-lock/README.md) | Screen locker | hyprlock, swaylock | usable, not yet tried on a real session |
+| 6 | [chick-lock](crates/chick-lock/README.md) | Screen locker | hyprlock, swaylock | usable, suspend not yet tried |
 | 7 | [chick-notify](crates/chick-notify/README.md) | Notification daemon | mako, dunst | usable |
 | 8 | [chick-launch](crates/chick-launch/README.md) | Application launcher and menu | fuzzel, wofi, rofi | usable |
 | 9 | [chick-bar](crates/chick-bar/README.md) | Status bar | waybar | usable |
@@ -23,7 +23,7 @@ Work in progress: the table below shows what is built. Each package has a README
 | 13 | [chick-wm](crates/chick-wm/README.md) | Wayland compositor and window manager | Hyprland, sway, mango | all milestones done, not yet used for a full day |
 | 14 | [chickctl](crates/chickctl/README.md) | Command-line control for chick-wm | hyprctl, swaymsg | usable |
 | 15 | [chick-portal](crates/chick-portal/README.md) | Desktop portal backend | xdg-desktop-portal-hyprland, xdg-desktop-portal-wlr | all milestones done, not yet installed or used in a real session |
-| 16 | [chick-greet](crates/chick-greet/README.md) | Login screen | SDDM | all milestones done, not yet tried on the real machine |
+| 16 | [chick-greet](crates/chick-greet/README.md) | Login screen | SDDM | usable, mango and KWallet not yet confirmed |
 
 The order is not strict. What matters:
 

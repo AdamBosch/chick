@@ -2,7 +2,7 @@
 
 Idle daemon. Replaces: hypridle, swayidle.
 
-**Status:** usable (milestones 1 to 4 done, real suspend and `chick-lock` not tried)
+**Status:** usable (milestones 1 to 4 done, real suspend not tried)
 
 ## Goal
 Run commands after inactivity, and lock before the machine sleeps.
@@ -79,4 +79,6 @@ on_timeout = "loginctl lock-session"
 
 On 2026-12-26, seen with the real logind: finding the session, and taking and releasing the inhibitor. Seen in a headless mango: a timeout of 1 second fired and was undone on exit, the same as with `swayidle`, and `only_on_battery` was skipped on mains power. `swaylock -f` keeps `$READY_FD` open until it ends. While idle it used no CPU and never woke up in 10 seconds.
 
-Not tried: a real suspend, the real `loginctl lock-session`, a timeout on the live session (neither this nor `swayidle` fired there, so it was in use or something kept it awake), running on battery, and a compositor other than mango.
+On the same day the user used it on the real `chick-wm` session with `chick-lock`, and reported that locking and unlocking work.
+
+Not tried: a real suspend, a timeout on the live session (neither this nor `swayidle` fired there, so it was in use or something kept it awake), running on battery, and a compositor other than mango.

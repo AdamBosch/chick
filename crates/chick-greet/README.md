@@ -2,7 +2,7 @@
 
 Login screen. Replaces: SDDM.
 
-**Status:** all milestones are done, but it was never tried on the real machine. The daemon was tested in a user namespace, with a login screen in a window: see [Tested](#tested)
+**Status:** usable. It is the login screen of the real machine since 2026-12-26. Mango and KWallet are not confirmed yet: see [Tested](#tested)
 
 ## Goal
 Log in from the boot screen, choose which desktop to start, and come back here after logging out. **It is the first program here that runs as root, so security beats looks and features in every trade-off.**
@@ -161,10 +161,12 @@ On 2026-12-26, in this way, with the shipped `chick-greet` file for PAM and a te
 - After a check, the password was in the memory of no process. Nothing used the CPU while waiting.
 - On two outputs, with the mouse, with Caps Lock and with a second keyboard layout. No key opened a terminal.
 
-Only compiled or read, never run:
-- Everything that needs the real machine: logind, systemd and the unit, switching terminals, the GPU, real monitors, SDDM next to it
-- That KWallet is really unlocked, and that chick and mango start from it
-- `install.sh` without `DESTDIR`
+Later that day on the real machine: `install.sh`, starting at boot instead of SDDM, logging in to chick three times and logging out twice. At boot the first login screen ended at once, because `amdgpu` was still loading. The second one, 2 seconds later, worked.
+
+Not confirmed:
+- That KWallet is really unlocked. Its PAM module ran.
+- Starting mango from it
+- Going back to SDDM
 
 ## Security review
 On 2026-12-26 the chat that wrote this re-read the parts that run as root. It is not an independent review, and one by somebody else is still a good idea.
