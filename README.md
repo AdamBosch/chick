@@ -9,7 +9,7 @@ Work in progress: the table below shows what is built. Each package has a README
 | # | Package | What it is | Replaces | Status |
 | --- | --- | --- | --- | --- |
 | 1 | [chick-common](crates/chick-common/README.md) | Shared config loading, theme, paths and logging | shared library | usable |
-| 2 | [chick-ui](crates/chick-ui/README.md) | Wayland client toolkit: surfaces, input and drawing | shared library | not started |
+| 2 | [chick-ui](crates/chick-ui/README.md) | Wayland client toolkit: surfaces, input and drawing | shared library | usable |
 | 3 | [chick-paper](crates/chick-paper/README.md) | Wallpaper daemon | hyprpaper, swaybg | not started |
 | 4 | [chick-sunset](crates/chick-sunset/README.md) | Night light daemon | hyprsunset, gammastep | not started |
 | 5 | [chick-idle](crates/chick-idle/README.md) | Idle daemon | hypridle, swayidle | not started |

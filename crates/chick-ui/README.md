@@ -2,7 +2,7 @@
 
 Wayland client toolkit: surfaces, input and drawing.
 
-**Status:** not started
+**Status:** usable (milestones 1 to 4 done, session lock not built)
 
 ## Goal
 The common base for everything that draws on screen: bar, wallpaper, lock, launcher, notifications, screenshot selection.
@@ -23,11 +23,44 @@ Keep it a thin toolkit. Do not build a general widget framework: add a widget on
 `wlr-layer-shell-unstable-v1`, `ext-session-lock-v1`, `wp-fractional-scale-v1`, `wp-viewporter`, `wp-cursor-shape-v1`
 
 ## Milestones
-1. A solid-colour layer surface on every output, surviving hotplug (as an example in `examples/`)
-2. Correct scaling
-3. Shapes, images and text
-4. Pointer and keyboard events, including key repeat and layout switching
+1. ~~A solid-colour layer surface on every output, surviving hotplug~~ (done, `examples/solid.rs`)
+2. ~~Correct scaling~~ (done)
+3. ~~Shapes, images and text~~ (done, `examples/gallery.rs`)
+4. ~~Pointer and keyboard events, including key repeat and layout switching~~ (done, `examples/input.rs`)
 5. Session-lock surfaces (can wait for `chick-lock`)
 
 ## Done when
 The examples look sharp on both monitors, and idle programs use no CPU: redraw only when something changed.
+
+## Using it
+Start with the example at the top of `src/lib.rs`: implement `App`, pass a function that creates it to `run`, and ask for things through `Ui`. The same page shows how to add timers and sockets, and how to use protocols this crate does not cover.
+
+```bash
+cargo run -p chick-ui --example gallery
+```
+
+- Sizes and positions are logical pixels everywhere. Only resize images to physical pixels (`canvas.scale()`), because drawing a large image scaled down is slow and rough.
+- `App::draw` gets an empty canvas and draws everything. Call `ui.redraw(id)` when something changed. For animations, call `canvas.request_frame()` while drawing.
+- `Fonts::new` reads all installed fonts, so create it once. Keep `Text` while it stays the same.
+- Import `calloop`, `client` and `protocols` from `chick_ui`, so that the versions match.
+- `KeyboardEvent` has no `Debug`, to keep passwords out of logs. Its text is not cleared from memory, which `chick-lock` has to consider.
+- `click_through` is fixed when the surface is created. Of the other options, only the size can change later (`ui.resize`). Add more when a program needs them.
+
+## Decisions
+- Layer-shell is required once a program asks for a surface: `run` then returns `Error::Unsupported`. Without fractional scaling, whole scales are used. Without cursor-shape, the cursor theme is used.
+- Every frame is drawn in full. There is no damage tracking.
+- Decoding image files is left to the programs. Move it here when a second one needs it.
+- Key repeat is our own. `smithay-client-toolkit` 0.21.1 panics if a keyboard is unplugged while its repeat timer is pending.
+- `cosmic-text` 0.19 leaves a space at the start of a shortened last line. `text.rs` hides it.
+- Not covered: touch, popups, and clipboard.
+
+## Testing
+On 2026-12-26, seen on mango: the gallery on both real monitors, at scale 1. Seen only in a headless mango: scales 1.5 and 2, hotplug, keyboard and pointer (sent by virtual devices). Not tried: a compositor other than mango, and the fallbacks for missing protocols.
+
+A headless mango is a safe way to test. Give it its own `XDG_RUNTIME_DIR` and config file, and unset `WAYLAND_DISPLAY`, `DISPLAY` and `MANGO_INSTANCE_SIGNATURE`:
+
+```bash
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 mango -c test.conf
+```
+
+`mmsg dispatch create_virtual_output` and `destroy_all_virtual_output` plug outputs in and out. Set `MANGO_INSTANCE_SIGNATURE` to the test instance's socket first, or they act on the live session.

@@ -10,3 +10,8 @@ workspace = true
 
 [dependencies]
 chick-common.workspace = true
+cosmic-text.workspace = true
+smithay-client-toolkit.workspace = true
+thiserror.workspace = true
+tiny-skia.workspace = true
+tracing.workspace = true
