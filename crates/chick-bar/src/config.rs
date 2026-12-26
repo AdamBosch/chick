@@ -122,11 +122,16 @@ pub struct Custom {
     pub on_right_click: String,
 }
 
+/// Logging out ends the compositor. Ending the whole session with `loginctl` also kills
+/// the helper of SDDM, which then shows no new login screen. That is only the last
+/// resort, for when this is not `chick-wm` (3) or there is no `chickctl` (127).
 const POWER_MENU: &str = "\
 case $(printf 'Lock\\nLog out\\nSuspend\\nReboot\\nShut down\\n' |
   chick-launch --dmenu --only-match --lines 5 --prompt 'Session: ') in
   Lock) loginctl lock-session ;;
-  'Log out') loginctl terminate-session \"${XDG_SESSION_ID:-auto}\" ;;
+  'Log out')
+    chickctl dispatch quit
+    case $? in 3 | 127) loginctl terminate-session \"${XDG_SESSION_ID:-auto}\" ;; esac ;;
   Suspend) systemctl suspend ;;
   Reboot) systemctl reboot ;;
   'Shut down') systemctl poweroff ;;
@@ -293,6 +298,40 @@ mod tests {
     fn check(text: &str) -> Result<(), String> {
         let config: Config = toml::from_str(text).map_err(|error| error.to_string())?;
         config.check()
+    }
+
+    /// Picks "Log out" in the power menu, with stand-ins for all programs.
+    /// Returns what was run.
+    fn log_out(name: &str, chickctl: Option<i32>) -> String {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = std::env::temp_dir().join(format!("chick-bar-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = |name: &str, script: &str| {
+            let path = folder.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        program("chick-launch", "echo 'Log out'");
+        program("loginctl", "echo loginctl $1");
+        if let Some(code) = chickctl {
+            program("chickctl", &format!("echo chickctl $*; exit {code}"));
+        }
+        let mut shell = std::process::Command::new("/bin/sh");
+        shell.args(["-c", POWER_MENU]).env("PATH", &folder);
+        let output = shell.output().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    fn logging_out_quits_the_compositor() {
+        assert_eq!(log_out("quit", Some(0)), "chickctl dispatch quit\n");
+        // Refused, for example because the screen is locked.
+        assert_eq!(log_out("refused", Some(1)), "chickctl dispatch quit\n");
+        let other = "chickctl dispatch quit\nloginctl terminate-session\n";
+        assert_eq!(log_out("other", Some(3)), other);
+        assert_eq!(log_out("missing", None), "loginctl terminate-session\n");
     }
 
     #[test]

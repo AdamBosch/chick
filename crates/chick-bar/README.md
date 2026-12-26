@@ -121,6 +121,7 @@ The classes `muted`, `accent`, `warning` and `critical` change the colours. `tex
 - Tooltips are layer surfaces of their own that let clicks through, because `chick-ui` has no popups.
 - If a screen is too narrow, the centre is hidden first, then boxes on the left.
 - The text of `custom` modules, tooltips included, uses `chick_ui::markup`, shared with `chick-notify`.
+- "Log out" runs `chickctl dispatch quit`. On other compositors it falls back to `loginctl terminate-session`, but after that SDDM 0.21 shows no login screen: its helper is killed with exit code 1, which it takes for a failed login. There, set `on_click` in `[power]` to a menu that quits the compositor.
 
 ## Testing
 `tests/bar.rs` runs the program against a fake compositor on a D-Bus of its own. It needs `dbus-daemon`. It covers outputs that come and go, drawing only on changes, workspaces, scripts, clicks, tooltips, reloading, services that start and stop (a player and a battery), tray icons with their clicks and menus, sharing the tray with another bar and taking over from it, and missing protocols.
