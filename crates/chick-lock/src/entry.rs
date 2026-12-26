@@ -9,6 +9,8 @@ pub enum Status {
     Idle,
     /// Something was typed or deleted since the last attempt.
     Typing,
+    /// Everything that was typed is deleted.
+    Cleared,
     Checking,
     /// With the reason.
     Rejected(String),
@@ -40,10 +42,6 @@ impl Entry {
 
     pub fn status(&self) -> &Status {
         &self.status
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.password.is_empty()
     }
 
     /// Handles a key. Returns the password if it should be checked now.
@@ -90,7 +88,11 @@ impl Entry {
         self.strokes = self.strokes.wrapping_add(1);
         self.last_was_deletion = deletion;
         if self.status != Status::Checking {
-            self.status = Status::Typing;
+            self.status = if deletion && self.password.is_empty() {
+                Status::Cleared
+            } else {
+                Status::Typing
+            };
         }
     }
 
@@ -102,7 +104,7 @@ impl Entry {
     /// Forgets what was typed and left there.
     pub fn abandon(&mut self) {
         self.password.clear();
-        if self.status == Status::Typing {
+        if matches!(self.status, Status::Typing | Status::Cleared) {
             self.status = Status::Idle;
         }
     }
@@ -146,7 +148,7 @@ mod tests {
         assert_eq!(*entry.status(), Status::Typing);
         assert_eq!(enter(&mut entry).unwrap(), "påss".as_bytes());
         assert_eq!(*entry.status(), Status::Checking);
-        assert!(entry.is_empty());
+        assert!(entry.password.is_empty());
     }
 
     #[test]
@@ -168,8 +170,31 @@ mod tests {
         ] {
             type_text(&mut entry, "abc");
             entry.key(&clear, false);
-            assert!(entry.is_empty());
+            assert!(entry.password.is_empty());
         }
+    }
+
+    #[test]
+    fn tells_when_nothing_is_left() {
+        let mut entry = Entry::new(false);
+        let backspace = key(Keysym::BackSpace, None);
+        type_text(&mut entry, "på");
+        entry.key(&backspace, false);
+        assert_eq!(*entry.status(), Status::Typing);
+        entry.key(&backspace, false);
+        assert_eq!(*entry.status(), Status::Cleared);
+        type_text(&mut entry, "a");
+        assert_eq!(*entry.status(), Status::Typing);
+        entry.key(&key(Keysym::Escape, None), false);
+        assert_eq!(*entry.status(), Status::Cleared);
+        entry.abandon();
+        assert_eq!(*entry.status(), Status::Idle);
+
+        // A check that is going on is more important.
+        type_text(&mut entry, "a");
+        enter(&mut entry);
+        entry.key(&backspace, false);
+        assert_eq!(*entry.status(), Status::Checking);
     }
 
     #[test]
@@ -184,7 +209,7 @@ mod tests {
             change(&mut key.modifiers);
             entry.key(&key, false);
         }
-        assert!(entry.is_empty());
+        assert!(entry.password.is_empty());
         assert_eq!(*entry.status(), Status::Idle);
     }
 
@@ -216,7 +241,7 @@ mod tests {
         let mut entry = Entry::new(false);
         type_text(&mut entry, "abc");
         entry.abandon();
-        assert!(entry.is_empty());
+        assert!(entry.password.is_empty());
         assert_eq!(*entry.status(), Status::Idle);
         entry.rejected("no".into());
         entry.abandon();

@@ -127,7 +127,7 @@ impl Locker {
         }
     }
 
-    /// Forgets the password if no other key follows for a while.
+    /// Forgets the password, or that it was cleared, if no other key follows for a while.
     fn abandon_later(&self, ui: &Ui<Self>) {
         let strokes = self.entry.strokes;
         let timer = Timer::from_duration(ABANDON_AFTER);
@@ -147,6 +147,7 @@ impl Locker {
         let colors = &self.theme.colors;
         match self.entry.status() {
             Status::Idle | Status::Typing => (colors.border, None),
+            Status::Cleared => (colors.accent, Some("Cleared".into())),
             Status::Checking => (colors.accent, Some("Checking…".into())),
             Status::Rejected(reason) => (colors.urgent, Some(reason.clone())),
         }
@@ -184,7 +185,7 @@ impl App for Locker {
                 let strokes = self.entry.strokes;
                 let password = self.entry.key(&key, repeated);
                 key.text.zeroize();
-                if self.entry.strokes != strokes && !self.entry.is_empty() {
+                if self.entry.strokes != strokes {
                     self.abandon_later(ui);
                 }
                 if let Some(password) = password {

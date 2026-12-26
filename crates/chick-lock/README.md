@@ -55,7 +55,7 @@ allow_empty_password = false # for accounts without a password
 
 Colours and font come from `theme.toml`: `accent` for typing and checking, `urgent` for deleting and wrong passwords. A mistake in either file is logged, and the defaults are used, because the screen must lock anyway.
 
-Escape, Ctrl+U and Ctrl+Backspace clear what was typed. A half-typed password is forgotten after 30 seconds.
+Escape, Ctrl+U and Ctrl+Backspace clear what was typed. When nothing is left, also after deleting one by one, it says "Cleared". A half-typed password is forgotten after 30 seconds.
 
 ## Decisions
 - `chick_common::pam` calls libpam directly, and `chick-greet` uses it too. The bindings on crates.io either need `bindgen`, or keep copies of the password that they do not clear.
@@ -64,7 +64,7 @@ Escape, Ctrl+U and Ctrl+Backspace clear what was typed. A half-typed password is
 - Only hidden prompts get the password. Any other question fails the check. Messages from PAM are shown only after a failed check, so a fingerprint reader would not ask for the finger (not tried).
 - The password has a fixed place in memory, is cleared after use, and is handed to PAM as a copy that PAM clears. The process is not dumpable: no core dumps, and other programs of the user cannot read its memory. It is not kept out of swap, so encrypt swap.
 - Enter does nothing while the password is empty or Enter is held down, so that neither uses up attempts.
-- The mark on the ring moves for each key, but does not tell how many characters there are.
+- The mark on the ring moves for each key, but does not tell how many characters there are. Only an empty password is told ("Cleared"), so that nobody has to guess whether they deleted enough.
 
 ## Tested
 After these tests, the PAM and password code moved to `chick-common` for `chick-greet`. Since then, the user locked and unlocked the real `chick-wm` session, with `chick-idle` running and the shipped PAM file, and reported that it works.
