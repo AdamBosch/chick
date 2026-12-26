@@ -135,7 +135,6 @@ Not there yet:
 - `autostart` only runs with `--session`, so that trying the compositor in a window does not start everything twice.
 - `--session` runs `dbus-update-activation-environment` and `systemctl`, which every desktop with systemd has, instead of adding a D-Bus library. Without them it only warns. `chick-session.target` starts the user services that wait for a desktop, as mango does.
 - Until `chick-portal` exists, `xdg-desktop-portal-wlr` can share the screen, because it knows `ext-image-copy-capture`. `chick-portals.conf` says so. Not tried yet.
-
 - A window in a scratchpad is on no workspace while it is hidden (`State::scratchpads`). When shown, it is a normal floating window, on whatever workspace has the focus.
 - Rules only look at a window when it opens, so a title that changes later does nothing. Patterns only know `*`, which needs no library.
 
