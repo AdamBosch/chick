@@ -10,3 +10,11 @@ workspace = true
 
 [dependencies]
 chick-common.workspace = true
+rustix = { workspace = true, features = ["stdio"] }
+serde.workspace = true
+smithay-client-toolkit.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+wayland-protocols.workspace = true
+wayland-server.workspace = true

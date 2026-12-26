@@ -2,19 +2,19 @@
 
 Screenshots and region selection. Replaces: grim, slurp.
 
-**Status:** not started
+**Status:** usable (milestones 1 to 4 done)
 
 ## Goal
 Capture an output, a window or a selected region.
 
 ## Protocols
-`ext-image-copy-capture-v1`, `ext-image-capture-source-v1`, `wlr-layer-shell-unstable-v1`
+`ext-image-copy-capture-v1`, `ext-image-capture-source-v1`, `ext-foreign-toplevel-list-v1`, `wlr-layer-shell-unstable-v1`
 
 ## Milestones
-1. Capture an output to PNG, on a file or stdout
-2. Region selection overlay, spanning outputs
-3. Window capture through `ext-foreign-toplevel-list-v1`
-4. `--copy`, handing the image to `chick-clip`
+1. ~~Capture an output to PNG, on a file or stdout~~ (done)
+2. ~~Region selection overlay, spanning outputs~~ (done)
+3. ~~Window capture through `ext-foreign-toplevel-list-v1`~~ (done)
+4. ~~`--copy`, handing the image to `chick-clip`~~ (done)
 
 ## Watch out for
 - Handle mixed scales and rotated outputs.
@@ -23,3 +23,41 @@ Capture an output, a window or a selected region.
 
 ## Done when
 One command replaces `grim -g "$(slurp -d)" - | wl-copy` on the Print key.
+
+## Using it
+For the Print key, with `chick-shot` and `chick-clip` both in the `PATH`:
+
+```bash
+chick-shot --select --copy
+```
+
+A window chosen from a menu:
+
+```bash
+chick-shot --window "$(chick-shot --list-windows | chick-launch --dmenu --only-match)" window.png
+```
+
+- Without a file, or with `-`, the PNG goes to the standard output. With `--copy` and no file it is only copied. With both, it is saved and copied.
+- What to capture: `--select`, `--geometry "X,Y WxH"`, `--output NAME` or `--window WINDOW`. Without any of these, all outputs in one picture. `--pointer` includes the mouse pointer.
+- To select, drag with the left button, or click for a whole output. Escape and the right button cancel.
+- `--print-region` prints the region as `X,Y WxH`, the format of `slurp`, which `--geometry` and `grim -g` read.
+- It ends with 0 if it worked, 1 if the selection was cancelled, and 2 after an error. After a cancelled selection nothing is written, and `chick-clip` is not started.
+
+## Decisions
+- `src/capture.rs`, with `picture.rs` and `region.rs`, knows nothing of the command line, the overlay or `chick-ui`. Programs must not depend on each other's crates, so when `chick-portal` needs it, move these three files to a shared crate. They were not moved now, because only one program uses them.
+- Capturing has its own Wayland connection, and is finished before the overlay connects. `--select` cuts the region out of those pictures and does not capture again.
+- `--print-region` captures nothing. It shows the live screen, shaded, and so also works without the capture protocols. It returns only after the compositor has removed the overlay, so that a script can capture straight away.
+- A region has the highest scale of the outputs it touches. Pixels of those outputs are copied exactly, and the others are enlarged. Places without an output are transparent.
+- Only one selection can be open. Another is refused, because it would capture the first one's overlay.
+- Only shared memory is used, not GPU buffers. Colours with 10 bits are reduced to 8.
+- The compositor has 5 seconds to send a picture. An output that is on the layout but sends nothing makes the whole capture fail.
+- There is no config file, because there is nothing to set. The overlay uses `theme.toml`.
+
+## Testing
+On 2026-12-26, seen in a headless mango with an output at scale 1 beside one at scale 1.5: all eight rotations give the same pixels as `grim`, as does a region at scale 1. A selection across both outputs (moved by a virtual pointer), the look of the overlay, cancelling with the right button, a click for a whole output, `--copy` with the real `chick-clip`, and capturing a kitty window also worked there. Both outputs together took under 0.1 s in a release build.
+
+mango gives pictures of windows at scale 1 and without transparency, also on an output with a higher scale.
+
+`tests/shot.rs` runs the program against a fake compositor. Only tested there: Escape, `--pointer`, windows with transparency, sizes that change during a capture, and a compositor that does not answer.
+
+Not tried: the live session with real monitors and a real mouse, the Print key, 10-bit outputs, and compositors other than mango.
