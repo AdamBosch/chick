@@ -1,0 +1,36 @@
+[package]
+name = "chick-greet"
+description = "Login screen"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+default-run = "chick-greet"
+
+[lints]
+workspace = true
+
+# Runs as root.
+[[bin]]
+name = "chick-greetd"
+path = "src/daemon/main.rs"
+
+# The login screen, which runs as a user of its own.
+[[bin]]
+name = "chick-greet"
+path = "src/screen/main.rs"
+
+# Runs as the user who logs in.
+[[bin]]
+name = "chick-greet-session"
+path = "src/session/main.rs"
+
+[dependencies]
+chick-common = { workspace = true, features = ["login"] }
+chick-ui.workspace = true
+jiff.workspace = true
+libc.workspace = true
+rustix = { workspace = true, features = ["net", "stdio", "termios"] }
+signal-hook.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+zeroize.workspace = true

@@ -11,11 +11,25 @@ use crate::state::State;
 
 /// Reads the config from its usual place, or from this file.
 pub fn load(path: Option<&PathBuf>) -> Result<(Config, Theme), ConfigError> {
-    let config = match path {
-        Some(path) => files::load_file(path)?,
-        None => files::load(env!("CARGO_PKG_NAME"))?,
-    };
-    Ok((config, Theme::load()?))
+    Ok((load_config(path)?, Theme::load()?))
+}
+
+/// The same, but a file with a mistake counts as missing.
+pub fn load_anyway(path: Option<&PathBuf>) -> (Config, Theme) {
+    fn or_default<T: Default>(loaded: Result<T, ConfigError>) -> T {
+        loaded.unwrap_or_else(|error| {
+            tracing::error!("using the defaults: {error}");
+            T::default()
+        })
+    }
+    (or_default(load_config(path)), or_default(Theme::load()))
+}
+
+fn load_config(path: Option<&PathBuf>) -> Result<Config, ConfigError> {
+    match path {
+        Some(path) => files::load_file(path),
+        None => files::load(env!("CARGO_PKG_NAME")),
+    }
 }
 
 pub fn keymap(input: &Input) -> XkbConfig<'_> {
@@ -51,7 +65,9 @@ impl State {
         result
     }
 
-    fn apply(&mut self, config: Config, theme: Theme) -> Result<(), String> {
+    fn apply(&mut self, mut config: Config, theme: Theme) -> Result<(), String> {
+        // Not from the file, so it stays.
+        config.kiosk = self.config.kiosk;
         // The only step that can fail comes first.
         if let Some(keyboard) = self.seat.get_keyboard() {
             let input = &config.input;
@@ -104,7 +120,7 @@ impl State {
         }
         self.place_screens();
         // Turning it off would end programs, so that waits for the next start.
-        if self.config.xwayland && self.x11.display.is_none() {
+        if self.config.xwayland && !self.config.kiosk && self.x11.display.is_none() {
             self.start_xwayland();
         }
         Ok(())

@@ -1,0 +1,9 @@
+#%PAM-1.0
+# The session of the login screen itself, for the user chick-greet. Only chick-greetd
+# uses it, which runs as root. It never checks a password with it.
+auth        required    pam_permit.so
+account     required    pam_permit.so
+password    required    pam_deny.so
+session     required    pam_unix.so
+session     required    pam_systemd.so
+session     optional    pam_env.so

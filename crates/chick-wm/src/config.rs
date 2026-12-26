@@ -39,6 +39,9 @@ pub struct Config {
     pub modes: HashMap<String, HashMap<Chord, Bind>>,
     pub scratchpads: HashMap<String, Scratchpad>,
     pub rules: Vec<Rule>,
+    /// From the command line: there are no key bindings, whatever the file says.
+    #[serde(skip)]
+    pub kiosk: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -261,6 +264,7 @@ impl Default for Config {
             modes: HashMap::new(),
             scratchpads: HashMap::new(),
             rules: Vec::new(),
+            kiosk: false,
         }
     }
 }
@@ -363,6 +367,9 @@ impl Config {
         } else {
             self.modifier
         };
+        if self.kiosk {
+            return HashMap::from([(DEFAULT_MODE.to_owned(), Binds::empty(modifier))]);
+        }
         let mut modes = HashMap::from([(DEFAULT_MODE.to_owned(), self.binds(modifier))]);
         for (name, own) in &self.modes {
             let mut binds = Binds::empty(modifier);
@@ -384,7 +391,9 @@ impl Config {
             self.modifier
         };
         let mut binds = Binds::empty(modifier);
-        change(&mut binds, &self.locked_binds);
+        if !self.kiosk {
+            change(&mut binds, &self.locked_binds);
+        }
         binds
     }
 
@@ -537,6 +546,23 @@ mod tests {
         assert_eq!(binds.get(&alt, Keysym::q), Some(&Action::Quit));
         assert_eq!(binds.get(&alt, Keysym::m), None);
         assert!(binds.get(&alt, Keysym::n).is_some());
+    }
+
+    /// Nobody has logged in there, so a key that starts a program would be a way in.
+    #[test]
+    fn a_kiosk_has_no_binds() {
+        let text = "[binds]\n\"mod+x\" = \"spawn a\"\n[locked_binds]\n\"mod+y\" = \"spawn b\"\n\
+                    [modes.more]\nz = \"spawn c\"";
+        let config = Config {
+            kiosk: true,
+            ..toml::from_str(text).unwrap()
+        };
+        let modes = config.key_modes(false);
+        assert_eq!(modes.len(), 1);
+        assert!(modes[DEFAULT_MODE].is_empty());
+        assert!(config.always_binds(false).is_empty());
+        // Not something that a file can turn off or on.
+        assert!(toml::from_str::<Config>("kiosk = true").is_err());
     }
 
     #[test]

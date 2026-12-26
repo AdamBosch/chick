@@ -1,8 +1,7 @@
 //! What typing does, and what is shown for it.
 
+use chick_common::password::Password;
 use chick_ui::{Key, Keysym};
-
-use crate::password::Password;
 
 /// How the password entry looks.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -88,6 +88,7 @@ Not there yet:
 - The icon under the pointer during drag and drop is not drawn.
 
 ## Decisions
+- `--kiosk COMMAND` is for `chick-greet`. Nobody has logged in there, so it has no key bindings, not even from the config, because one that starts a program would be a way in. Only switching terminals and `ctrl+alt+shift+q` work. It ends when the command ends, and uses the defaults in place of a config file with a mistake.
 - Bindings are `chick_ipc::Action`s in their text form, so the config, `chickctl` and the coming IPC server share one list.
 - Smithay comes from crates.io (0.7.1), not from git. Its default features are off, see the root `Cargo.toml`.
 - No `Space` from Smithay. The layout already knows where windows are, so `Screen::placed` is enough.

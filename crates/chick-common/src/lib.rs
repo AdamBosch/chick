@@ -24,8 +24,15 @@
 //! # }
 //! ```
 
+#[cfg(feature = "login")]
+pub mod account;
 pub mod config;
+pub mod desktop;
 pub mod logging;
+#[cfg(feature = "login")]
+pub mod pam;
+#[cfg(feature = "login")]
+pub mod password;
 pub mod paths;
 pub mod theme;
 pub mod timer;

@@ -12,6 +12,8 @@ The small things every program needs, so that they all behave alike.
 - `theme`: load `theme.toml` (colours, font, radius, border) with built-in defaults. Programs take their look from here.
 - `paths`: config, state, cache and runtime directories, and where programs install shared data.
 - `timer`: `WallTimer`, which follows the wall clock, also after a suspend and when the clock is changed. For clocks and schedules.
+- `desktop`: reads desktop entry files and their commands. For `chick-launch` and the session files of `chick-greet`.
+- `password`, `pam` and `account`, behind the feature `login`: memory that is cleared, logging in, and the user database. For `chick-lock` and `chick-greet`. All `unsafe` code of this crate is there.
 - `logging`: one `init()` using `tracing`, with its level set by `CHICK_LOG`.
 
 Not here: Wayland, drawing, D-Bus.

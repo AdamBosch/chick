@@ -58,7 +58,7 @@ Colours and font come from `theme.toml`: `accent` for typing and checking, `urge
 Escape, Ctrl+U and Ctrl+Backspace clear what was typed. A half-typed password is forgotten after 30 seconds.
 
 ## Decisions
-- `pam.rs` calls libpam directly and holds all the `unsafe` code. The bindings on crates.io either need `bindgen`, or keep copies of the password that they do not clear.
+- `chick_common::pam` calls libpam directly, and `chick-greet` uses it too. The bindings on crates.io either need `bindgen`, or keep copies of the password that they do not clear.
 - Only `PAM_SUCCESS` from `pam_authenticate` becomes `Verdict::Accepted`, and only that unlocks. If the check crashes, that counts as a rejection.
 - Account rules (`pam_acct_mgmt`) are not checked: an expired account must still be able to unlock its own session.
 - Only hidden prompts get the password. Any other question fails the check. Messages from PAM are shown only after a failed check, so a fingerprint reader would not ask for the finger (not tried).
@@ -67,6 +67,8 @@ Escape, Ctrl+U and Ctrl+Backspace clear what was typed. A half-typed password is
 - The mark on the ring moves for each key, but does not tell how many characters there are.
 
 ## Tested
+After these tests, the PAM and password code moved to `chick-common` for `chick-greet`. The unit tests pass, but unlocking was not tried again since.
+
 On 2026-12-26 in a headless mango, with a stand-in for `/etc/pam.d` (through `bwrap`) that accepted one test password:
 - Wrong passwords did not unlock, the right one did. After `SIGKILL` the screen stayed covered, and a new locker could take over.
 - Outputs plugged in while locked were covered. With all outputs unplugged and one plugged in again, it still unlocked.

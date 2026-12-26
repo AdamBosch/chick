@@ -18,7 +18,9 @@ use smithay::input::pointer::{CursorImageStatus, MotionEvent};
 use smithay::input::{Seat, SeatState};
 use smithay::output::Output;
 use smithay::reexports::calloop::generic::Generic;
-use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction};
+use smithay::reexports::calloop::{
+    EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, channel,
+};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as WindowState;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
@@ -214,6 +216,37 @@ impl State {
         // Forget the ones that ended.
         self.children
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+        match self.command(program, arguments).spawn() {
+            Ok(child) => self.children.push(child),
+            Err(error) => tracing::error!("cannot run {}: {error}", program.display()),
+        }
+    }
+
+    /// Runs the program that everything is for. The compositor ends with it.
+    pub fn start_only<S: AsRef<OsStr>>(
+        &mut self,
+        program: &OsStr,
+        arguments: &[S],
+    ) -> Result<(), Box<dyn Error>> {
+        let (ended, wait) = channel::channel();
+        self.loop_handle
+            .insert_source(wait, |_, (), state| state.stop())
+            .map_err(|error| error.error)?;
+        let mut child = self
+            .command(program, arguments)
+            .spawn()
+            .map_err(|error| format!("cannot run {}: {error}", program.display()))?;
+        std::thread::spawn(move || {
+            if let Ok(status) = child.wait() {
+                tracing::info!("the program ended: {status}");
+            }
+            // Fails if the compositor ended first.
+            let _ = ended.send(());
+        });
+        Ok(())
+    }
+
+    fn command<S: AsRef<OsStr>>(&self, program: &OsStr, arguments: &[S]) -> Command {
         let mut command = Command::new(program);
         command
             .args(arguments)
@@ -223,10 +256,7 @@ impl State {
             .stdin(Stdio::null())
             // Ctrl+C in a terminal this was started from should not end it.
             .process_group(0);
-        match command.spawn() {
-            Ok(child) => self.children.push(child),
-            Err(error) => tracing::error!("cannot run {}: {error}", program.display()),
-        }
+        command
     }
 
     pub fn start_shell(&mut self, command: &str) {

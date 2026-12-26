@@ -56,7 +56,13 @@ impl Password {
 
     /// Hands over the password and starts with an empty one.
     pub fn take(&mut self) -> Self {
-        std::mem::replace(self, Self::new())
+        std::mem::take(self)
+    }
+}
+
+impl Default for Password {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

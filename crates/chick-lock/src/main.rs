@@ -7,7 +7,6 @@
 mod config;
 mod entry;
 mod pam;
-mod password;
 
 use std::error::Error;
 use std::ffi::{CString, OsString};
@@ -21,6 +20,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chick_common::logging;
+use chick_common::password::Password;
 use chick_common::theme::{Color, Theme};
 use chick_common::timer::WallTimer;
 use chick_ui::calloop::channel::{self, Sender};
@@ -35,7 +35,6 @@ use zeroize::Zeroize;
 use crate::config::Config;
 use crate::entry::{Entry, Status};
 use crate::pam::Verdict;
-use crate::password::Password;
 
 const USAGE: &str = "\
 Locks the screen until the user's password is typed.

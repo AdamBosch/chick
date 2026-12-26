@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use chick_common::desktop::{self, Entry};
+
 /// Real ones have a few kB, most of it translations.
 const LARGEST_FILE: u64 = 1 << 20;
 /// Against links that lead back.
@@ -45,43 +47,15 @@ impl Environment {
         let programs = std::env::var_os("PATH").unwrap_or_default();
         Self {
             desktops: desktops.split(':').map(Into::into).collect(),
-            locales: locales(&locale.unwrap_or_default()),
+            locales: desktop::locales(&locale.unwrap_or_default()),
             programs: std::env::split_paths(&programs).collect(),
         }
     }
 
     /// Whether there is such a program. Takes a name or an absolute path.
     pub fn has_program(&self, name: &str) -> bool {
-        use std::os::unix::fs::PermissionsExt;
-        let runs = |path: &Path| {
-            fs::metadata(path).is_ok_and(|i| i.is_file() && i.permissions().mode() & 0o111 != 0)
-        };
-        if name.contains('/') {
-            runs(Path::new(name))
-        } else {
-            self.programs.iter().any(|path| runs(&path.join(name)))
-        }
+        desktop::has_program(name, &self.programs)
     }
-}
-
-/// `de_CH.UTF-8@euro` can use keys for `de_CH@euro`, `de_CH`, `de@euro`, `de`.
-fn locales(locale: &str) -> Vec<String> {
-    let (rest, modifier) = match locale.split_once('@') {
-        Some((rest, modifier)) => (rest, Some(modifier)),
-        None => (locale, None),
-    };
-    let rest = rest.split('.').next().unwrap_or_default();
-    if matches!(rest, "" | "C" | "POSIX") {
-        return Vec::new();
-    }
-    let language = rest.split('_').next().unwrap_or_default();
-    let mut locales = Vec::new();
-    for base in [rest, language] {
-        locales.extend(modifier.map(|modifier| format!("{base}@{modifier}")));
-        locales.push(base.into());
-    }
-    locales.dedup();
-    locales
 }
 
 /// All applications to show, sorted by name. In `directories`, earlier ones
@@ -125,168 +99,43 @@ fn collect(directory: &Path, prefix: &str, depth: usize, files: &mut BTreeMap<St
 
 /// `None` if it should not be shown.
 fn parse(text: &str, environment: &Environment) -> Option<App> {
-    let mut keys = BTreeMap::new();
-    let mut in_entry = false;
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            // Other groups are actions, with keys of the same names.
-            in_entry = line == "[Desktop Entry]";
-        } else if in_entry
-            && !line.starts_with('#')
-            && let Some((key, value)) = line.split_once('=')
-        {
-            keys.entry(key.trim_end()).or_insert(value.trim_start());
-        }
-    }
-
-    let get = |key: &str| keys.get(key).copied().unwrap_or_default();
-    let is_true = |key| get(key) == "true";
-    if get("Type") != "Application" || is_true("NoDisplay") || is_true("Hidden") {
+    let entry = Entry::parse(text);
+    if entry.text("Type") != "Application" || entry.is_true("NoDisplay") || entry.is_true("Hidden")
+    {
         return None;
     }
-    let lists = |key, desktop: &String| list(get(key)).contains(desktop);
+    let lists = |key, desktop: &String| entry.list(key).contains(desktop);
     let decision = environment.desktops.iter().find_map(|desktop| {
         let only = lists("OnlyShowIn", desktop).then_some(true);
         only.or(lists("NotShowIn", desktop).then_some(false))
     });
-    if !decision.unwrap_or(!keys.contains_key("OnlyShowIn")) {
+    if !decision.unwrap_or(!entry.has("OnlyShowIn")) {
         return None;
     }
-    let needs = unescape(get("TryExec"));
+    let needs = entry.text("TryExec");
     if !needs.is_empty() && !environment.has_program(&needs) {
         return None;
     }
 
-    let translated = |key: &str| {
-        let mut locales = environment.locales.iter();
-        let value = locales.find_map(|locale| keys.get(format!("{key}[{locale}]").as_str()));
-        value.copied().unwrap_or(get(key))
-    };
+    let translated = |key| entry.translated(key, &environment.locales);
     let app = App {
-        name: unescape(translated("Name")),
-        generic_name: unescape(translated("GenericName")),
-        keywords: list(translated("Keywords")),
-        icon: unescape(translated("Icon")),
-        exec: unescape(get("Exec")),
-        directory: unescape(get("Path")),
-        terminal: is_true("Terminal"),
+        name: translated("Name"),
+        generic_name: translated("GenericName"),
+        keywords: entry.translated_list("Keywords", &environment.locales),
+        icon: translated("Icon"),
+        exec: entry.text("Exec"),
+        directory: entry.text("Path"),
+        terminal: entry.is_true("Terminal"),
         ..App::default()
     };
     (!app.name.is_empty() && !app.exec.trim().is_empty()).then_some(app)
 }
 
-fn unescape(value: &str) -> String {
-    let mut text = String::with_capacity(value.len());
-    let mut chars = value.chars();
-    while let Some(char) = chars.next() {
-        if char != '\\' {
-            text.push(char);
-            continue;
-        }
-        match chars.next() {
-            Some('s') => text.push(' '),
-            Some('n') => text.push('\n'),
-            Some('t') => text.push('\t'),
-            Some('r') => text.push('\r'),
-            Some('\\') | None => text.push('\\'),
-            Some(other) => text.extend(['\\', other]),
-        }
-    }
-    text
-}
-
-/// Values are separated by `;`, and `\;` is part of a value.
-fn list(value: &str) -> Vec<String> {
-    let mut values = vec![String::new()];
-    let mut escaped = false;
-    for char in value.chars() {
-        let last = values.len() - 1;
-        match char {
-            ';' if escaped => {
-                values[last].pop();
-                values[last].push(';');
-            }
-            ';' => values.push(String::new()),
-            _ => values[last].push(char),
-        }
-        escaped = char == '\\' && !escaped;
-    }
-    let values = values.iter().map(|value| unescape(value));
-    values.filter(|value| !value.is_empty()).collect()
-}
-
 impl App {
     /// The program and its arguments, without a terminal.
     pub fn command(&self) -> Result<Vec<String>, String> {
-        let mut command = Vec::new();
-        for word in split(&self.exec)? {
-            match word.as_str() {
-                // For files to open, of which there are none.
-                "%f" | "%F" | "%u" | "%U" => {}
-                "%i" if self.icon.is_empty() => {}
-                "%i" => command.extend(["--icon".into(), self.icon.clone()]),
-                _ => command.push(self.expand(&word)?),
-            }
-        }
-        match command.first() {
-            Some(program) if !program.is_empty() => Ok(command),
-            _ => Err("its Exec key has no program".into()),
-        }
+        desktop::command(&self.exec, &self.name, &self.icon, &self.path)
     }
-
-    fn expand(&self, word: &str) -> Result<String, String> {
-        let mut text = String::new();
-        let mut chars = word.chars();
-        while let Some(char) = chars.next() {
-            if char != '%' {
-                text.push(char);
-                continue;
-            }
-            match chars.next() {
-                Some('%') => text.push('%'),
-                Some('c') => text.push_str(&self.name),
-                Some('k') => text.push_str(&self.path.to_string_lossy()),
-                // The second line has those of old versions.
-                Some('f' | 'F' | 'u' | 'U' | 'i') => {}
-                Some('d' | 'D' | 'n' | 'N' | 'v' | 'm') => {}
-                // The specification forbids to run these.
-                Some(code) => return Err(format!("its Exec key has the unknown code %{code}")),
-                None => return Err("its Exec key ends with %".into()),
-            }
-        }
-        Ok(text)
-    }
-}
-
-/// Splits a command into words. Only quotes and backslashes are special, and
-/// they mean the same as in a shell.
-fn split(command: &str) -> Result<Vec<String>, String> {
-    let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut quote = None;
-    let mut chars = command.chars().peekable();
-    while let Some(char) = chars.next() {
-        match (quote, char) {
-            (Some(open), _) if char == open => quote = None,
-            (Some('"'), '\\') => {
-                let next = chars.next_if(|next| matches!(next, '"' | '`' | '$' | '\\'));
-                word.get_or_insert_default().push(next.unwrap_or('\\'));
-            }
-            (Some(_), _) => word.get_or_insert_default().push(char),
-            (None, '"' | '\'') => {
-                quote = Some(char);
-                word.get_or_insert_default();
-            }
-            (None, '\\') => word.get_or_insert_default().extend(chars.next()),
-            (None, ' ' | '\t' | '\n') => words.extend(word.take()),
-            (None, _) => word.get_or_insert_default().push(char),
-        }
-    }
-    if quote.is_some() {
-        return Err("its Exec key has a quote without an end".into());
-    }
-    words.extend(word);
-    Ok(words)
 }
 
 #[cfg(test)]
@@ -296,7 +145,7 @@ mod tests {
     fn environment() -> Environment {
         Environment {
             desktops: vec!["mango".into(), "wlroots".into()],
-            locales: locales("de_CH.UTF-8"),
+            locales: desktop::locales("de_CH.UTF-8"),
             programs: vec!["/bin".into()],
         }
     }
@@ -304,17 +153,6 @@ mod tests {
     fn entry(lines: &str) -> Option<App> {
         let text = format!("[Desktop Entry]\nType=Application\nName=A\nExec=a\n{lines}");
         parse(&text, &environment())
-    }
-
-    fn command(exec: &str) -> Result<Vec<String>, String> {
-        let app = App {
-            name: "My App".into(),
-            icon: "pic".into(),
-            path: "/a.desktop".into(),
-            exec: exec.into(),
-            ..App::default()
-        };
-        app.command()
     }
 
     #[test]
@@ -366,39 +204,6 @@ mod tests {
         }
         let link = "[Desktop Entry]\nType=Link\nName=A\nExec=a";
         assert_eq!(parse(link, &environment()), None);
-    }
-
-    #[test]
-    fn orders_locales() {
-        assert_eq!(
-            locales("de_CH.UTF-8@euro"),
-            ["de_CH@euro", "de_CH", "de@euro", "de"]
-        );
-        assert_eq!(locales("sv"), ["sv"]);
-        for none in ["", "C", "C.UTF-8", "POSIX"] {
-            assert!(locales(none).is_empty(), "{none}");
-        }
-    }
-
-    #[test]
-    fn builds_commands() {
-        for (exec, expected) in [
-            ("a %U", &["a"][..]),
-            ("a --url=%u -- %f", &["a", "--url=", "--"]),
-            ("a  \"b c\"  ''", &["a", "b c", ""]),
-            (r#"a "\"\$\\\x""#, &["a", r#""$\\x"#]),
-            (r#"env X="b c" a"#, &["env", "X=b c", "a"]),
-            (r"a C:\\b\ c", &["a", r"C:\b c"]),
-            ("a 100%% %c %k", &["a", "100%", "My App", "/a.desktop"]),
-            ("a %i %m", &["a", "--icon", "pic", ""]),
-            // Nothing for a shell to do.
-            ("a $HOME;b | c", &["a", "$HOME;b", "|", "c"]),
-        ] {
-            assert_eq!(command(exec).unwrap(), expected, "{exec}");
-        }
-        for bad in ["", "%f", "\"\"", "a \"b", "a %x", "a %"] {
-            assert!(command(bad).is_err(), "{bad}");
-        }
     }
 
     #[test]

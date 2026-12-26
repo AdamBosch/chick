@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-chick-common.workspace = true
+chick-common = { workspace = true, features = ["login"] }
 chick-ui.workspace = true
 jiff.workspace = true
 libc.workspace = true

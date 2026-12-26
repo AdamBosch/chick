@@ -28,13 +28,14 @@ use chick_common::logging;
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::wayland_server::Display;
 
+use crate::config::Config;
 use crate::state::State;
 
 const USAGE: &str = "\
 A Wayland compositor that tiles and scrolls. Runs in a window if there is a desktop
 already, and otherwise on the virtual terminal it is started from.
 
-Usage: chick-wm [--config FILE] [--session] [COMMAND...]
+Usage: chick-wm [--config FILE] [--session | --kiosk] [COMMAND...]
 
 Runs COMMAND once it is ready.
 
@@ -42,16 +43,29 @@ Options:
   -c, --config FILE  Use this instead of ~/.config/chick/chick-wm.toml
       --session      For login managers: also start the programs in `autostart`, and
                      tell D-Bus and systemd about the desktop
+      --kiosk        For login screens: no key bindings, no X11, and it ends when
+                     COMMAND ends
   -h, --help         Show this help
   -V, --version      Show the version
 
 Ctrl+Alt+Shift+Q always quits.";
 
+/// What it runs for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// Trying it out.
+    Plain,
+    /// A desktop that somebody logged in to.
+    Session,
+    /// One program. Nobody has logged in, so there must be no way to start another.
+    Kiosk,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Arguments {
     Run {
         config: Option<PathBuf>,
-        session: bool,
+        role: Role,
         command: Vec<OsString>,
     },
     Help,
@@ -62,11 +76,11 @@ fn main() -> ExitCode {
     let result = match parse_args(std::env::args_os().skip(1)) {
         Ok(Arguments::Run {
             config,
-            session,
+            role,
             command,
         }) => {
             logging::init();
-            run(config, session, &command)
+            run(config, role, &command)
         }
         Ok(Arguments::Help) => {
             println!("{USAGE}");
@@ -90,14 +104,18 @@ fn main() -> ExitCode {
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, String> {
     let mut args = args.into_iter();
     let mut config = None;
-    let mut session = false;
+    let mut role = Role::Plain;
     let mut command = Vec::new();
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-c" | "--config") => {
                 config = Some(args.next().ok_or("--config needs a file")?.into());
             }
-            Some("--session") => session = true,
+            Some("--session") if role != Role::Kiosk => role = Role::Session,
+            Some("--kiosk") if role != Role::Session => role = Role::Kiosk,
+            Some("--session" | "--kiosk") => {
+                return Err("--session and --kiosk do not go together".into());
+            }
             Some("-h" | "--help") => return Ok(Arguments::Help),
             Some("-V" | "--version") => return Ok(Arguments::Version),
             Some("--") => {
@@ -114,16 +132,27 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, Str
             }
         }
     }
+    if role == Role::Kiosk && command.is_empty() {
+        return Err("--kiosk needs a command".into());
+    }
     Ok(Arguments::Run {
         config,
-        session,
+        role,
         command,
     })
 }
 
-fn run(config: Option<PathBuf>, session: bool, command: &[OsString]) -> Result<(), Box<dyn Error>> {
+fn run(config: Option<PathBuf>, role: Role, command: &[OsString]) -> Result<(), Box<dyn Error>> {
     let path = config;
-    let (config, theme) = reload::load(path.as_ref())?;
+    let (config, theme) = match role {
+        // A mistake in a file must not keep people from logging in.
+        Role::Kiosk => reload::load_anyway(path.as_ref()),
+        _ => reload::load(path.as_ref())?,
+    };
+    let config = Config {
+        kiosk: role == Role::Kiosk,
+        ..config
+    };
 
     let mut event_loop: EventLoop<State> = EventLoop::try_new()?;
     let mut display: Display<State> = Display::new()?;
@@ -131,14 +160,17 @@ fn run(config: Option<PathBuf>, session: bool, command: &[OsString]) -> Result<(
     let mut state = State::new(config, theme, &mut display, &event_loop, backend)?;
     state.config_path = path;
     state.find_outputs();
-    if state.config.xwayland {
+    if state.config.xwayland && role != Role::Kiosk {
         state.start_xwayland();
     }
-    if session {
+    if role == Role::Session {
         state.begin_session();
     }
     if let [program, arguments @ ..] = command {
-        state.start(program, arguments);
+        match role {
+            Role::Kiosk => state.start_only(program, arguments)?,
+            _ => state.start(program, arguments),
+        }
     }
 
     // Nothing else may happen for a while, so the first picture cannot wait for it.
@@ -160,7 +192,7 @@ fn run(config: Option<PathBuf>, session: bool, command: &[OsString]) -> Result<(
             state.stop();
         }
     });
-    if session {
+    if role == Role::Session {
         state.end_session();
     }
     result?;
@@ -181,7 +213,7 @@ mod tests {
             parse(&["-c", "a.toml", "foot", "-e", "--help"]),
             Ok(Arguments::Run {
                 config: Some("a.toml".into()),
-                session: false,
+                role: Role::Plain,
                 command: vec!["foot".into(), "-e".into(), "--help".into()],
             })
         );
@@ -189,10 +221,21 @@ mod tests {
             parse(&["--session", "--", "-odd"]),
             Ok(Arguments::Run {
                 config: None,
-                session: true,
+                role: Role::Session,
                 command: vec!["-odd".into()],
             })
         );
+        assert_eq!(
+            parse(&["--kiosk", "--", "a"]),
+            Ok(Arguments::Run {
+                config: None,
+                role: Role::Kiosk,
+                command: vec!["a".into()],
+            })
+        );
+        assert!(parse(&["--kiosk"]).is_err());
+        assert!(parse(&["--kiosk", "--session", "a"]).is_err());
+        assert!(parse(&["--session", "--kiosk", "a"]).is_err());
         assert_eq!(parse(&["-h"]), Ok(Arguments::Help));
         assert!(parse(&["--config"]).is_err());
         assert!(parse(&["--nope"]).is_err());

@@ -196,6 +196,12 @@ impl Binds {
         binds
     }
 
+    /// Apart from the one that always quits.
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.binds.is_empty()
+    }
+
     fn resolve(&self, chord: &Chord) -> (Modifiers, Keysym) {
         let mut modifiers = chord.modifiers;
         if chord.main {

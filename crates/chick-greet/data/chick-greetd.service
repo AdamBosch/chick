@@ -1,0 +1,25 @@
+[Unit]
+Description=chick login screen
+Conflicts=getty@tty1.service sddm.service
+After=systemd-user-sessions.service systemd-logind.service getty@tty1.service sddm.service
+PartOf=graphical.target
+StartLimitIntervalSec=60
+StartLimitBurst=4
+# If it cannot work, log in as text.
+OnFailure=getty@tty1.service
+
+# Do not add options here that take rights away, such as NoNewPrivileges, ProtectSystem
+# or PrivateTmp: the desktops that it starts would inherit them.
+[Service]
+ExecStart=/usr/local/bin/chick-greetd
+Restart=always
+RestartSec=1
+# It gave up, because the login screen keeps ending.
+RestartPreventExitStatus=3
+RuntimeDirectory=chick-greet
+StateDirectory=chick-greet
+KillMode=mixed
+TimeoutStopSec=40
+
+[Install]
+Alias=display-manager.service

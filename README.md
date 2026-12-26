@@ -23,6 +23,7 @@ Work in progress: the table below shows what is built. Each package has a README
 | 13 | [chick-wm](crates/chick-wm/README.md) | Wayland compositor and window manager | Hyprland, sway, mango | all milestones done, not yet used for a full day |
 | 14 | [chickctl](crates/chickctl/README.md) | Command-line control for chick-wm | hyprctl, swaymsg | usable |
 | 15 | [chick-portal](crates/chick-portal/README.md) | Desktop portal backend | xdg-desktop-portal-hyprland, xdg-desktop-portal-wlr | all milestones done, not yet installed or used in a real session |
+| 16 | [chick-greet](crates/chick-greet/README.md) | Login screen | SDDM | all milestones done, not yet tried on the real machine |
 
 The order is not strict. What matters:
 
@@ -52,4 +53,4 @@ cargo test -p chick-paper
 
 ## Later ideas
 
-No package exists for these yet: polkit agent, volume and brightness popup, brightness control (replacing `brightnessctl`), login greeter (replacing SDDM), power menu, colour picker.
+No package exists for these yet: polkit agent, volume and brightness popup, brightness control (replacing `brightnessctl`), power menu, colour picker.
