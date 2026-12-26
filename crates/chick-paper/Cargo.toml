@@ -9,5 +9,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+calloop.workspace = true
 chick-common.workspace = true
 chick-ui.workspace = true
+image.workspace = true
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
