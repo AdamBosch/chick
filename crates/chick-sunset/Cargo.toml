@@ -10,3 +10,14 @@ workspace = true
 
 [dependencies]
 chick-common.workspace = true
+calloop.workspace = true
+chick-ui.workspace = true
+jiff.workspace = true
+rustix.workspace = true
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
+wayland-protocols-wlr.workspace = true
+wayland-server.workspace = true

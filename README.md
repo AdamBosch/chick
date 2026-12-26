@@ -11,7 +11,7 @@ Work in progress: the table below shows what is built. Each package has a README
 | 1 | [chick-common](crates/chick-common/README.md) | Shared config loading, theme, paths and logging | shared library | usable |
 | 2 | [chick-ui](crates/chick-ui/README.md) | Wayland client toolkit: surfaces, input and drawing | shared library | usable |
 | 3 | [chick-paper](crates/chick-paper/README.md) | Wallpaper daemon | hyprpaper, swaybg | usable |
-| 4 | [chick-sunset](crates/chick-sunset/README.md) | Night light daemon | hyprsunset, gammastep | not started |
+| 4 | [chick-sunset](crates/chick-sunset/README.md) | Night light daemon | hyprsunset, gammastep | usable |
 | 5 | [chick-idle](crates/chick-idle/README.md) | Idle daemon | hypridle, swayidle | not started |
 | 6 | [chick-lock](crates/chick-lock/README.md) | Screen locker | hyprlock, swaylock | not started |
 | 7 | [chick-notify](crates/chick-notify/README.md) | Notification daemon | mako, dunst | not started |

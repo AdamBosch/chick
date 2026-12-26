@@ -20,6 +20,10 @@ calloop = { version = "0.14.5", features = ["signals"] }
 cosmic-text = "0.19.0"
 # Image decoding and resizing. The other formats bring in many more crates.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+# Local time with time zones and daylight saving, which `std` does not know.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# System calls without `unsafe`. Already in the tree through `calloop`.
+rustix = { version = "1.1.7", features = ["fs", "process", "time"] }
 serde = { version = "1.0.230", features = ["derive"] }
 # Names the exact key in config errors, which `toml` alone does not.
 serde_path_to_error = "0.1.20"
@@ -31,6 +35,9 @@ tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt", "ansi"] }
+# Only for tests, to act as a compositor. Must match the versions `smithay-client-toolkit` uses.
+wayland-protocols-wlr = { version = "0.3.12", features = ["server"] }
+wayland-server = "0.31.13"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
