@@ -172,7 +172,7 @@ exec env PATH="$PWD/target/release:$PATH" CHICK_LOG=debug chick-wm kitty 2> ~/ch
 Try it from a terminal first, as above. Then install the programs, and the entry for the login screen:
 
 ```bash
-sudo install -Dm755 -t /usr/local/bin target/release/chick-{wm,paper,sunset,idle,lock,notify,launch,bar,clip,shot}
+sudo install -Dm755 -t /usr/local/bin target/release/chick-{wm,paper,sunset,idle,lock,notify,launch,bar,clip,shot} target/release/chickctl
 ```
 ```bash
 sudo install -Dm644 -t /usr/local/share/wayland-sessions crates/chick-wm/session/chick.desktop
