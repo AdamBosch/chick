@@ -145,12 +145,16 @@ impl State {
             WinitEvent::Redraw => {
                 self.refresh_pointer();
                 self.drawn_at = self.now();
+                let outputs = self.screens.iter().map(|screen| screen.output.clone());
+                let outputs = outputs.collect::<Vec<_>>();
+                for output in &outputs {
+                    self.update_backdrop(output);
+                }
                 let result = self.draw_window();
                 if let Err(error) = &result {
                     tracing::error!("cannot draw: {error}");
                 }
-                let outputs = self.screens.iter().map(|screen| screen.output.clone());
-                for output in outputs.collect::<Vec<_>>() {
+                for output in outputs {
                     if result.is_ok() {
                         self.on_covered(&output);
                     }

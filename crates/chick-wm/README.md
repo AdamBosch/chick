@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** in progress. Milestones 1 to 8 are done. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all, because a window has none.
+**Status:** in progress. Milestones 1 to 9 are done. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all, because a window has none.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
@@ -15,7 +15,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 - `backend/`: `winit` (nested, for development), `tty` (real hardware: DRM, libinput and the session) and `devices` (settings of mice and touchpads)
 - `screen.rs`: outputs, what is on them, and adding and removing them. `cursor.rs`: cursor themes, for `tty`
 - `protocols/`: the handlers Smithay calls, `input/`: keyboard, pointer and bindings. `input/drag.rs` moves and resizes windows with the mouse
-- `render.rs`: what is drawn, from front to back. `shapes.rs` and `shaders/`: rounded corners. `motion.rs`: animations
+- `render.rs`: what is drawn, from front to back. `shapes.rs` and `shaders/`: rounded corners. `motion.rs`: animations. `blur.rs`: the blurred wallpaper
 - `state.rs`: everything together. `State::run` does an action, and `State::arrange` puts windows in place after any change
 - `xwayland.rs`: X11 programs. `ipc.rs`: the server for `chickctl`. `reload.rs`, `rules.rs`, `scratchpad.rs`: what they say
 
@@ -28,7 +28,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 6. ~~Session lock, idle notify, gamma control, data control, image capture, ext-workspace: everything the other packages use~~ (done)
 7. ~~IPC server through `chick-ipc`, and live config reload~~ (done)
 8. ~~XWayland~~ (done)
-9. Looks: rounded corners, blur, animations
+9. ~~Looks: rounded corners, blur, animations~~ (done)
 10. Session entry for the login manager
 
 ## Using it
@@ -143,6 +143,8 @@ Not there yet:
 - `Placed::seen` holds the textures of the last picture, because a client that ends can destroy its surfaces before its window. It keeps no buffers, or clients would run out of them.
 - While something moves, each picture asks for the next one (`State::keep_moving`), so animations run at the speed of the output and stop by themselves. Dragging has none, so that it feels direct.
 - A window that grows is empty at its edge until it draws in its new size.
+- Blur only shows the wallpaper (layers `background` and `bottom`), not the windows below, like `blur_optimized` in mango. It is made again only when the wallpaper changes. Real blur would have to be calculated for every picture. Windows that say they are opaque have none, and neither do bars or menus.
+- Shaders must not use `sin` for random numbers: on AMD it gives nothing useful for large inputs, and a part of the screen turned black.
 - The rounded corners are cut in `shaders/rounded.frag`, by the position on the output. Parts of a window that touch no corner are drawn as usual, and a fullscreen window can still go to the screen directly.
 
 ## On real hardware

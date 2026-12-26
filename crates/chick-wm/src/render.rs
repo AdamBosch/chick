@@ -20,6 +20,7 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::wlr_layer::Layer as Level;
 
+use crate::blur::{BackdropElement, is_opaque};
 use crate::cursor::CursorPicture;
 use crate::layout::Rect;
 use crate::motion::{Closing, Look};
@@ -41,6 +42,8 @@ smithay::backend::renderer::element::render_elements! {
     Closing = Resized<TextureRenderElement<GlesTexture>>,
     RoundedClosing = Rounded<Resized<TextureRenderElement<GlesTexture>>>,
     Border = CropRenderElement<BorderElement>,
+    Backdrop = BackdropElement,
+    RoundedBackdrop = Rounded<BackdropElement>,
     Picture = MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
@@ -157,12 +160,21 @@ impl Scene<'_> {
         for (placed, look) in windows() {
             self.window_elements(placed, look, shaders, renderer, &mut elements);
         }
-        let below = || layers(Level::Bottom).chain(layers(Level::Background));
-        for layer in below() {
+        for layer in layers(Level::Bottom).chain(layers(Level::Background)) {
             self.popup_elements(layer.wl_surface(), layer.rect, renderer, &mut elements);
         }
-        for layer in below() {
-            self.layer_elements(layer, renderer, &mut elements);
+        elements.extend(self.wallpaper(renderer));
+        elements
+    }
+
+    /// What is behind all windows.
+    pub fn wallpaper(&self, renderer: &mut GlesRenderer) -> Vec<Element> {
+        let fullscreen = self.screen.has_fullscreen();
+        let mut elements = Vec::new();
+        for level in [Level::Bottom, Level::Background] {
+            for layer in visible_on(self.layers, &self.screen.output, level, fullscreen) {
+                self.layer_elements(layer, renderer, &mut elements);
+            }
         }
         elements
     }
@@ -326,6 +338,9 @@ impl Scene<'_> {
                 _ => part.into(),
             });
         }
+        if !is_opaque(&surface, placed.window.geometry()) {
+            self.backdrop_element(&placed.border, look, &frame, shaders, elements);
+        }
         self.border_element(&placed.border, look, shaders, elements);
     }
 
@@ -366,7 +381,34 @@ impl Scene<'_> {
                 _ => texture.into(),
             });
         }
+        if !closing.opaque {
+            self.backdrop_element(&closing.border, look, &frame, shaders, elements);
+        }
         self.border_element(&closing.border, look, shaders, elements);
+    }
+
+    fn backdrop_element(
+        &self,
+        border: &Border,
+        look: Look,
+        frame: &Frame,
+        shaders: Option<&Shaders>,
+        elements: &mut Vec<Element>,
+    ) {
+        let part = frame.shape.rect.intersection(self.region);
+        let (Some(backdrop), Some(id), Some(part), Some(shaders)) =
+            (&self.screen.backdrop, &border.backdrop, part, shaders)
+        else {
+            return;
+        };
+        if self.screen.has_fullscreen() {
+            return;
+        }
+        let element = backdrop.element(id.clone(), part, self.region.loc, look.alpha);
+        elements.extend(element.map(|element| match frame.shape.cuts(part) {
+            true => Rounded::new(element, frame.shape, shaders).into(),
+            false => Element::from(element),
+        }));
     }
 
     fn border_element(

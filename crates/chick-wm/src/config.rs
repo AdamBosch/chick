@@ -23,6 +23,7 @@ pub struct Config {
     pub input: Input,
     pub layout: Layout,
     pub animations: Animations,
+    pub blur: Blur,
     pub workspaces: Workspaces,
     /// By connector, such as `eDP-1`.
     pub outputs: HashMap<String, Output>,
@@ -120,6 +121,58 @@ pub struct Layout {
     pub peek: u16,
 }
 
+/// The wallpaper behind windows that let something through.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Blur {
+    pub enabled: bool,
+    /// Each one doubles how far it goes.
+    #[serde(deserialize_with = "passes")]
+    pub passes: u8,
+    /// How far each pass goes, in pixels.
+    #[serde(deserialize_with = "amount")]
+    pub radius: f32,
+    /// For these three, 1 changes nothing.
+    #[serde(deserialize_with = "amount")]
+    pub brightness: f32,
+    #[serde(deserialize_with = "amount")]
+    pub contrast: f32,
+    #[serde(deserialize_with = "amount")]
+    pub saturation: f32,
+    #[serde(deserialize_with = "amount")]
+    pub noise: f32,
+}
+
+impl Default for Blur {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            passes: 2,
+            radius: 2.0,
+            brightness: 0.9,
+            contrast: 0.9,
+            saturation: 1.2,
+            noise: 0.02,
+        }
+    }
+}
+
+fn passes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    let passes = u8::deserialize(deserializer)?;
+    match passes {
+        1..=6 => Ok(passes),
+        _ => Err(de::Error::custom("must be from 1 to 6")),
+    }
+}
+
+fn amount<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+    let amount = f32::deserialize(deserializer)?;
+    match amount {
+        0.0..=20.0 => Ok(amount),
+        _ => Err(de::Error::custom("must be from 0 to 20")),
+    }
+}
+
 /// How long they take, in milliseconds. 0 turns one off.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -197,6 +250,7 @@ impl Default for Config {
             input: Input::default(),
             layout: Layout::default(),
             animations: Animations::default(),
+            blur: Blur::default(),
             workspaces: Workspaces::default(),
             outputs: HashMap::new(),
             binds: HashMap::new(),

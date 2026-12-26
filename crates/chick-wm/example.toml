@@ -45,6 +45,16 @@ close = 100
 move = 150      # also when a window changes its size
 workspace = 200 # going to another one
 
+# The wallpaper behind windows that are not opaque. Other windows are not blurred.
+[blur]
+enabled = true
+passes = 2       # from 1 to 6. Each one doubles how far it goes
+radius = 2.0     # how far each pass goes
+brightness = 0.9 # for these three, 1.0 changes nothing
+contrast = 0.9
+saturation = 1.2
+noise = 0.02     # hides steps between similar colours
+
 [workspaces]
 count = 9
 layouts = {} # such as { 3 = "scroller", 4 = "vertical-tile" }

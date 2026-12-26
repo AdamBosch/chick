@@ -17,6 +17,7 @@ use smithay::utils::{IsAlive, Logical, Point};
 
 use chick_ipc::{OutputTarget, Step, Toward};
 
+use crate::blur::Backdrop;
 use crate::layout::{Full, Mode, Rect, arrange_screens, neighbour};
 use crate::motion::{Closing, Look, Motion, Seen, Switch};
 use crate::shapes::Border;
@@ -41,6 +42,8 @@ pub struct Screen {
     pub switch: Option<Switch>,
     /// Windows that are gone, but still fade out.
     pub closing: Vec<Closing>,
+    /// Behind windows that let something through.
+    pub backdrop: Option<Backdrop>,
     /// Set while clients wait to draw again.
     pub frame_timer: Option<RegistrationToken>,
 }
@@ -213,6 +216,7 @@ impl State {
             workspace: None,
             switch: None,
             closing: Vec::new(),
+            backdrop: None,
             frame_timer: None,
         });
         self.place_screens();

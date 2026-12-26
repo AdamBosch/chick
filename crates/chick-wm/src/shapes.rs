@@ -14,6 +14,9 @@ use smithay::utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform}
 pub struct Shaders {
     rounded: GlesTexProgram,
     border: GlesPixelProgram,
+    /// For [`crate::blur`].
+    pub shrink: GlesTexProgram,
+    pub grow: GlesTexProgram,
 }
 
 impl Shaders {
@@ -33,7 +36,15 @@ impl Shaders {
     }
 
     fn compile(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
-        use UniformType::{_1f, _3f, _4f};
+        use UniformType::{_1f, _2f, _3f, _4f};
+        let spread = [
+            UniformName::new("spread", _2f),
+            UniformName::new("half_pixel", _2f),
+        ];
+        let mut grow = spread.to_vec();
+        for name in ["brightness", "contrast", "saturation", "noise"] {
+            grow.push(UniformName::new(name, _1f));
+        }
         Ok(Self {
             rounded: renderer.compile_custom_texture_shader(
                 include_str!("shaders/rounded.frag"),
@@ -52,6 +63,10 @@ impl Shaders {
                     UniformName::new("radius", _1f),
                 ],
             )?,
+            shrink: renderer
+                .compile_custom_texture_shader(include_str!("shaders/shrink.frag"), &spread)?,
+            grow: renderer
+                .compile_custom_texture_shader(include_str!("shaders/grow.frag"), &grow)?,
         })
     }
 }
@@ -204,6 +219,8 @@ impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for Rounded<E> 
 #[derive(Debug, Clone, Default)]
 pub struct Border {
     id: Option<Id>,
+    /// For what is behind the window.
+    pub backdrop: Option<Id>,
     commit: CommitCounter,
     /// Both in logical pixels, like the layout.
     pub width: i32,
@@ -218,6 +235,7 @@ impl Border {
             self.commit.increment();
         }
         self.id.get_or_insert_with(Id::new);
+        self.backdrop.get_or_insert_with(Id::new);
     }
 
     /// The radius that the content needs to fit in.

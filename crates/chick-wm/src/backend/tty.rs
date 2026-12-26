@@ -496,6 +496,7 @@ impl State {
             head.dirty = false;
             let output = head.output.clone();
             self.drawn_at = self.now();
+            self.update_backdrop(&output);
             let result = self.draw(index);
             self.keep_moving(&output, matches!(result, Ok(true)));
             match result {

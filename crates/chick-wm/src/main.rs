@@ -1,6 +1,7 @@
 //! Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
 mod backend;
+mod blur;
 mod config;
 mod cursor;
 mod input;

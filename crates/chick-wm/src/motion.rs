@@ -15,6 +15,7 @@ use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 use smithay::wayland::compositor::{TraversalAction, with_surface_tree_downward};
 use smithay::wayland::seat::WaylandFocus;
 
+use crate::blur::is_opaque;
 use crate::layout::Rect;
 use crate::screen::{Placed, Screen};
 use crate::shapes::Border;
@@ -139,6 +140,7 @@ pub struct Closing {
     pub parts: Vec<(Id, Part)>,
     /// The content without its shadow, seen from the main surface.
     pub geometry: Rectangle<i32, Logical>,
+    pub opaque: bool,
     pub rect: Rect,
     pub border: Border,
     pub time: Timeline,
@@ -155,6 +157,7 @@ impl Closing {
 pub struct Seen {
     parts: Vec<Part>,
     geometry: Rectangle<i32, Logical>,
+    opaque: bool,
 }
 
 /// The picture of one surface. Keeps no buffer from the client.
@@ -270,6 +273,7 @@ impl State {
                 placed.seen = Some(Seen {
                     parts: parts(&surface, &context),
                     geometry: placed.window.geometry(),
+                    opaque: is_opaque(&surface, placed.window.geometry()),
                 });
             }
         }
@@ -293,6 +297,7 @@ impl State {
                 screen.closing.push(Closing {
                     parts: seen.parts.into_iter().map(|p| (Id::new(), p)).collect(),
                     geometry: seen.geometry,
+                    opaque: seen.opaque,
                     rect: placed.motion.look(placed.rect, now).rect,
                     border: placed.border.clone(),
                     time,
