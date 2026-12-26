@@ -140,6 +140,9 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("mod+Right", "resize 10 0"),
     ("mod+Up", "resize 0 -50"),
     ("mod+Down", "resize 0 50"),
+    ("mod+v", "toggle-floating"),
+    ("mod+f", "toggle-maximized"),
+    ("mod+shift+f", "toggle-fullscreen"),
     ("mod+n", "layout next"),
     ("mod+Tab", "workspace last"),
     ("mod+ctrl+Left", "workspace previous"),
@@ -195,6 +198,13 @@ impl Binds {
 
     pub fn remove(&mut self, chord: &Chord) {
         self.binds.remove(&self.resolve(chord));
+    }
+
+    /// Whether `mod` is down, and no other modifier.
+    pub fn is_main(&self, modifiers: &ModifiersState) -> bool {
+        let mut main = Modifiers::default();
+        main.add(self.main);
+        Modifiers::from(modifiers) == main
     }
 
     /// `key` is what the key gives without modifiers.
@@ -254,7 +264,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(binds.get(&state, Keysym::q), Some(&Action::Close));
+        assert!(binds.is_main(&state));
         state.ctrl = true;
+        assert!(!binds.is_main(&state));
         assert_eq!(binds.get(&state, Keysym::q), None);
     }
 

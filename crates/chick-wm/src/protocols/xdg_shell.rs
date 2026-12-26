@@ -8,6 +8,10 @@ use smithay::desktop::{
 use smithay::input::Seat;
 use smithay::input::pointer::Focus;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::{
+    ResizeEdge, State as WindowState,
+};
+use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Point, Serial};
@@ -17,6 +21,8 @@ use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
 
+use crate::input::drag::Request;
+use crate::layout::Edges;
 use crate::state::State;
 
 impl State {
@@ -35,7 +41,13 @@ impl State {
             self.configure_new(window);
         } else if !waiting && !has_buffer {
             self.unmap(window);
+            // It starts from the beginning if it comes back.
+            toplevel.with_pending_state(|state| {
+                state.states.unset(WindowState::Fullscreen);
+            });
             self.unmapped.push(window.clone());
+        } else if !waiting {
+            self.follow_size(window);
         }
     }
 
@@ -61,7 +73,7 @@ impl State {
         else {
             return;
         };
-        let content = self.content(placed.rect);
+        let content = placed.content();
         // Relative to the parent, like the rules.
         let mut target = self.output_geometry();
         target.loc -= get_popup_toplevel_coords(&kind);
@@ -85,6 +97,54 @@ impl XdgShellHandler for State {
         if let Some(window) = self.window_of(surface.wl_surface()) {
             self.unmapped.retain(|other| *other != window);
             self.unmap(&window);
+        }
+    }
+
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial) {
+        if let Some(window) = self.window_of(surface.wl_surface()) {
+            self.drag_requested(window, Request::Move, serial);
+        }
+    }
+
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: WlSeat,
+        serial: Serial,
+        edge: ResizeEdge,
+    ) {
+        use ResizeEdge::{Bottom, BottomLeft, BottomRight, Left, Right, Top, TopLeft, TopRight};
+        let edges = Edges {
+            left: matches!(edge, Left | TopLeft | BottomLeft),
+            right: matches!(edge, Right | TopRight | BottomRight),
+            top: matches!(edge, Top | TopLeft | TopRight),
+            bottom: matches!(edge, Bottom | BottomLeft | BottomRight),
+        };
+        if let Some(window) = self.window_of(surface.wl_surface()) {
+            self.drag_requested(window, Request::Resize(Some(edges)), serial);
+        }
+    }
+
+    // Many programs maximize themselves when they start, which makes no sense
+    // with tiling. So only the user can do it. An answer is still required.
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
+        if let Some(window) = self.window_of(surface.wl_surface()) {
+            self.request_fullscreen(&window, true);
+        }
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_of(surface.wl_surface()) {
+            self.request_fullscreen(&window, false);
         }
     }
 

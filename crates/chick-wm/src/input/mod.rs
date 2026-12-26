@@ -1,6 +1,7 @@
 //! Keyboard and pointer.
 
 pub mod binds;
+pub mod drag;
 pub mod pressed;
 
 use std::time::Duration;
@@ -14,6 +15,7 @@ use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 
+use crate::layout::Mode;
 use crate::state::State;
 use chick_ipc::Action;
 
@@ -115,7 +117,14 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let under = self.surface_under(location);
+        // Clients do not see the pointer while it drags a window.
+        let under = match self.drag {
+            Some(_) => None,
+            None => self.surface_under(location),
+        };
+        // After an action, the focus can be on another window than the one below
+        // the pointer. That lasts until the pointer really moves.
+        let moved = pointer.current_location() != location;
         let event = MotionEvent {
             location,
             serial: SERIAL_COUNTER.next_serial(),
@@ -123,7 +132,9 @@ impl State {
         };
         pointer.motion(self, under, &event);
         pointer.frame(self);
-        if !pointer.is_grabbed() {
+        if self.drag.is_some() {
+            self.drag_motion();
+        } else if moved && !pointer.is_grabbed() {
             self.hover(location);
         }
         if matches!(
@@ -145,17 +156,22 @@ impl State {
         let window = placed.window.clone();
         // Focusing a window that is partly off-screen would scroll it, and bring
         // the next one below the pointer, and so on.
-        let visible = self.area().covers(placed.rect);
+        let visible = placed.mode != Mode::Tiled || self.area().covers(placed.rect);
         self.hovered = Some(window.clone());
         let menu_open = self.seat.get_keyboard().is_some_and(|k| k.is_grabbed());
         if self.config.input.focus_follows_mouse && visible && !menu_open {
-            self.focus(&window);
+            self.focus(&window, false);
         }
     }
 
-    fn focus(&mut self, window: &smithay::desktop::Window) {
+    /// `raise` also puts a floating window on top.
+    fn focus(&mut self, window: &smithay::desktop::Window, raise: bool) {
         let workspace = self.workspaces.active_mut();
-        if workspace.focused() != Some(window) && workspace.focus(window) {
+        let focused = workspace.focused() != Some(window) && workspace.focus(window);
+        if raise {
+            workspace.raise(window);
+        }
+        if focused || raise {
             self.arrange();
         }
     }
@@ -165,10 +181,13 @@ impl State {
             return;
         };
         let state = event.state();
+        if self.drag_button(event.button_code(), state) {
+            return;
+        }
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
             let placed = self.placed_under(pointer.current_location());
             if let Some(window) = placed.map(|placed| placed.window.clone()) {
-                self.focus(&window);
+                self.focus(&window, true);
             }
         }
         let event = ButtonEvent {

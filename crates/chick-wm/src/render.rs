@@ -42,8 +42,6 @@ pub fn color(color: Color) -> Color32F {
 /// The parts of the state that can be seen.
 pub struct Scene<'a> {
     pub scale: Scale<f64>,
-    pub area: Rect,
-    pub border: i32,
     pub placed: &'a [Placed],
     pub cursor: &'a CursorImageStatus,
     pub pointer: Point<f64, Logical>,
@@ -52,9 +50,10 @@ pub struct Scene<'a> {
 impl Scene<'_> {
     /// From front to back.
     pub fn elements(&self, renderer: &mut GlesRenderer) -> Vec<Element> {
-        let visible = || self.placed.iter().filter(|p| self.area.overlaps(p.rect));
+        let visible = || self.placed.iter().filter(|placed| placed.visible);
 
         let mut elements = self.cursor_elements(renderer);
+        // A menu can be larger than its window, and is on top of all of them.
         for placed in visible() {
             self.popup_elements(placed, renderer, &mut elements);
         }
@@ -94,7 +93,7 @@ impl Scene<'_> {
         let Some(surface) = placed.window.wl_surface() else {
             return;
         };
-        let content = placed.rect.shrink(self.border, self.border);
+        let content = placed.content();
         for (popup, offset) in PopupManager::popups_for_surface(&surface) {
             let location: Point<i32, Logical> =
                 Point::from((content.x, content.y)) + offset - popup.geometry().loc;
@@ -111,23 +110,18 @@ impl Scene<'_> {
 
     fn window_elements(
         &self,
-        Placed {
-            window,
-            rect,
-            border,
-        }: &Placed,
+        placed: &Placed,
         renderer: &mut GlesRenderer,
         elements: &mut Vec<Element>,
     ) {
-        let Some(surface) = window.wl_surface() else {
+        let Some(surface) = placed.window.wl_surface() else {
             return;
         };
-        let content = rect.shrink(self.border, self.border);
-        let origin = Point::from((content.x, content.y)) - window.geometry().loc;
+        let content = placed.content();
         let surfaces: Vec<Surface> = render_elements_from_surface_tree(
             renderer,
             &surface,
-            origin.to_physical_precise_round(self.scale),
+            placed.origin().to_physical_precise_round(self.scale),
             self.scale,
             1.0,
             Kind::Unspecified,
@@ -141,13 +135,17 @@ impl Scene<'_> {
                 .map(Element::from),
         );
 
+        if placed.border_width == 0 {
+            return;
+        }
+        let rect = placed.rect;
         let corners = [
             (rect.x, rect.y),
             (rect.x, content.y + content.h),
             (rect.x, content.y),
             (content.x + content.w, content.y),
         ];
-        for (buffer, corner) in border.iter().zip(corners) {
+        for (buffer, corner) in placed.border.iter().zip(corners) {
             let location =
                 Point::<i32, Logical>::from(corner).to_physical_precise_round(self.scale);
             let element = SolidColorRenderElement::from_buffer(

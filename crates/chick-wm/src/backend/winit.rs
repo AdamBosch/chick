@@ -7,21 +7,23 @@ use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::egl::EGLDevice;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::{Frame, ImportDma, Renderer};
+use smithay::backend::renderer::{Color32F, Frame, ImportDma, Renderer};
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
 use smithay::input::pointer::CursorImageStatus;
-use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::winit::dpi::LogicalSize;
 use smithay::reexports::winit::window::Window;
 use smithay::utils::{Physical, Size, Transform};
 
+use crate::layout::{Full, Mode};
 use crate::render::{Scene, color};
 use crate::state::State;
 
 pub struct Backend {
     graphics: WinitGraphicsBackend<GlesRenderer>,
     damage: OutputDamageTracker,
+    title: String,
 }
 
 pub fn init(loop_handle: &LoopHandle<'static, State>) -> Result<Backend, Box<dyn Error>> {
@@ -36,7 +38,11 @@ pub fn init(loop_handle: &LoopHandle<'static, State>) -> Result<Backend, Box<dyn
         .insert_source(events, |event, (), state| state.on_window_event(event))
         .map_err(|error| error.error)?;
     let damage = tracker(graphics.window_size(), graphics.scale_factor());
-    Ok(Backend { graphics, damage })
+    Ok(Backend {
+        graphics,
+        damage,
+        title: String::new(),
+    })
 }
 
 /// OpenGL has the origin at the bottom, so everything is drawn upside down.
@@ -44,8 +50,8 @@ fn tracker(size: Size<i32, Physical>, scale: f64) -> OutputDamageTracker {
     OutputDamageTracker::new(size, scale, Transform::Flipped180)
 }
 
-fn mode(size: Size<i32, Physical>) -> Mode {
-    Mode {
+fn mode(size: Size<i32, Physical>) -> OutputMode {
+    OutputMode {
         size,
         // The real one is unknown, and clients only take it as a hint.
         refresh: 60_000,
@@ -70,8 +76,11 @@ impl Backend {
         output
     }
 
-    pub fn set_title(&self, title: &str) {
-        self.graphics.window().set_title(title);
+    pub fn set_title(&mut self, title: String) {
+        if self.title != title {
+            self.graphics.window().set_title(&title);
+            self.title = title;
+        }
     }
 
     /// Draws once the window can show something new.
@@ -152,16 +161,21 @@ impl State {
         let pointer = self.seat.get_pointer();
         let scene = Scene {
             scale: self.output.current_scale().fractional_scale().into(),
-            area: self.area(),
-            border: self.border_width(),
             placed: &self.placed,
             cursor: &self.cursor,
             pointer: pointer.map(|p| p.current_location()).unwrap_or_default(),
         };
         let elements = scene.elements(self.backend.graphics.renderer());
-        let background = color(self.theme.colors.background);
+        // Around a fullscreen window that is smaller than the screen.
+        let fullscreen = Mode::Full(Full::Fullscreen);
+        let background = match self.placed.iter().any(|placed| placed.mode == fullscreen) {
+            true => Color32F::BLACK,
+            false => color(self.theme.colors.background),
+        };
 
-        let Backend { graphics, damage } = &mut self.backend;
+        let Backend {
+            graphics, damage, ..
+        } = &mut self.backend;
         {
             // The age can only be asked while OpenGL draws to the window, which it
             // does not after using the buffers of clients. Starting a frame, even

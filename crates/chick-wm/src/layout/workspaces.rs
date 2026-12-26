@@ -71,9 +71,17 @@ impl<W: Clone + PartialEq> Workspaces<W> {
             return;
         }
         if let Some(window) = self.active().focused().cloned() {
-            self.active_mut().remove(&window);
-            self.all[index].insert(window, options);
+            let taken = self.active_mut().take(&window);
+            if let Some(taken) = taken {
+                self.all[index].put(taken, options);
+            }
         }
+    }
+
+    /// The workspace that has this window.
+    pub fn of_mut(&mut self, window: &W) -> Option<&mut Workspace<W>> {
+        let mut all = self.all.iter_mut();
+        all.find(|workspace| workspace.mode(window).is_some())
     }
 
     /// Returns whether the window was on one of them.
@@ -83,14 +91,14 @@ impl<W: Clone + PartialEq> Workspaces<W> {
             .any(|workspace| workspace.remove(window))
     }
 
-    /// Where a window would go if it was added now.
+    /// Where a window would go if it was tiled now.
     pub fn preview(&self, window: W, area: Rect, options: &Options) -> Option<Rect> {
         let mut workspace = self.active().clone();
         workspace.insert(window.clone(), options);
         let mut places = workspace.arrange(area, options).into_iter();
         places
-            .find(|(other, _)| *other == window)
-            .map(|(_, rect)| rect)
+            .find(|place| place.window == window)
+            .map(|place| place.rect)
     }
 }
 

@@ -2,6 +2,7 @@
 //!
 //! `W` is whatever stands for a window: the real thing, or a number in the tests.
 
+mod floating;
 mod workspace;
 mod workspaces;
 
@@ -10,6 +11,7 @@ use std::str::FromStr;
 
 use serde::Deserialize;
 
+pub use floating::{Full, Mode, Place};
 pub use workspace::Workspace;
 pub use workspaces::Workspaces;
 
@@ -135,6 +137,51 @@ pub enum Direction {
     Down,
 }
 
+/// The sides of a window that are pulled to resize it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Edges {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl Edges {
+    /// The ones at the corner closest to this position.
+    pub fn closest(rect: Rect, x: f64, y: f64) -> Self {
+        let left = x < f64::from(rect.x) + f64::from(rect.w) / 2.0;
+        let top = y < f64::from(rect.y) + f64::from(rect.h) / 2.0;
+        Self {
+            left,
+            right: !left,
+            top,
+            bottom: !top,
+        }
+    }
+
+    /// How much larger a window gets when these are moved this far.
+    fn outward(self, (x, y): (i32, i32)) -> (i32, i32) {
+        let along = |before: bool, after: bool, by: i32| match (before, after) {
+            (true, _) => by.saturating_neg(),
+            (_, true) => by,
+            _ => 0,
+        };
+        (
+            along(self.left, self.right, x),
+            along(self.top, self.bottom, y),
+        )
+    }
+
+    fn transpose(self) -> Self {
+        Self {
+            left: self.top,
+            right: self.bottom,
+            top: self.left,
+            bottom: self.right,
+        }
+    }
+}
+
 /// What all workspaces have in common.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
@@ -202,6 +249,15 @@ mod tests {
         assert_eq!(neighbour(&rects, 0, Direction::Left), None);
         assert_eq!(neighbour(&rects, 0, Direction::Down), None);
         assert_eq!(neighbour(&[], 0, Direction::Down), None);
+    }
+
+    #[test]
+    fn edges_of_the_closest_corner() {
+        let edges = Edges::closest(Rect::new(10, 10, 100, 100), 20.0, 90.0);
+        assert!(edges.left && edges.bottom && !edges.right && !edges.top);
+        assert_eq!(edges.outward((-5, 7)), (5, 7));
+        assert_eq!(edges.transpose().outward((7, -5)), (7, 5));
+        assert_eq!(Edges::default().outward((3, 3)), (0, 0));
     }
 
     #[test]

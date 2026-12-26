@@ -6,6 +6,7 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatHandler, SeatState};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities;
 use smithay::reexports::wayland_server::backend::ClientData;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -57,7 +58,11 @@ impl Protocols {
             compositor: CompositorState::new::<State>(display),
             shm: ShmState::new::<State>(display, Vec::new()),
             dmabuf: dmabuf(display, backend),
-            xdg_shell: XdgShellState::new::<State>(display),
+            // Clients can leave out their buttons for the others.
+            xdg_shell: XdgShellState::new_with_capabilities::<State>(
+                display,
+                [WmCapabilities::Fullscreen],
+            ),
             data_device: DataDeviceState::new::<State>(display),
             primary_selection: PrimarySelectionState::new::<State>(display),
         }
@@ -164,9 +169,7 @@ impl SeatHandler for State {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
-        self.backend.show_cursor(&image);
-        self.cursor = image;
-        self.backend.queue_redraw();
+        self.set_cursor(image);
     }
 }
 
