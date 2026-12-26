@@ -1,6 +1,6 @@
 //! What to draw.
 
-use chick_common::theme::Color;
+use chick_common::theme::{Color, Colors};
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -21,6 +21,7 @@ use smithay::wayland::shell::wlr_layer::Layer as Level;
 use crate::cursor::CursorPicture;
 use crate::layout::Rect;
 use crate::protocols::layer_shell::{Layer, visible_on};
+use crate::protocols::session_lock::Lock;
 use crate::screen::{Placed, Screen, windows_on};
 
 type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
@@ -45,11 +46,25 @@ pub fn color(color: Color) -> Color32F {
     )
 }
 
+/// What is behind everything.
+pub fn background(lock: Option<&Lock>, fullscreen: bool, colors: &Colors) -> Color32F {
+    match lock {
+        // Nobody is there to unlock it.
+        Some(lock) if !lock.is_held() => color(colors.urgent),
+        Some(_) => color(colors.background),
+        // Around a fullscreen window that is smaller than the screen.
+        None if fullscreen => Color32F::BLACK,
+        None => color(colors.background),
+    }
+}
+
 /// What can be seen on one output.
 pub struct Scene<'a> {
     pub screens: &'a [Screen],
     pub screen: &'a Screen,
     pub layers: &'a [Layer],
+    /// Hides everything else.
+    pub lock: Option<&'a Lock>,
     pub cursor: &'a CursorImageStatus,
     /// The picture for a cursor that no client draws, if the backend does not
     /// show it in another way.
@@ -72,6 +87,20 @@ impl Scene<'_> {
         let windows = || windows_on(self.screens, self.screen);
 
         let mut elements = self.cursor_elements(renderer);
+        if let Some(lock) = self.lock {
+            if let Some(surface) = lock.surface_on(&self.screen.output) {
+                let corner = self.region.loc;
+                self.surface_elements(
+                    surface,
+                    corner,
+                    Kind::Unspecified,
+                    self.region,
+                    renderer,
+                    &mut elements,
+                );
+            }
+            return elements;
+        }
         for layer in layers(Level::Overlay) {
             self.popup_elements(layer.wl_surface(), layer.rect, renderer, &mut elements);
         }

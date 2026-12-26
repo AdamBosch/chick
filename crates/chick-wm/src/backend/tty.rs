@@ -5,6 +5,7 @@
 //! Until then, `dirty` remembers that there is something to do.
 
 use std::error::Error;
+use std::io;
 use std::path::PathBuf;
 
 use smithay::backend::allocator::Fourcc;
@@ -18,7 +19,6 @@ use smithay::backend::drm::{
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::input::InputEvent;
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
-use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
@@ -38,7 +38,7 @@ use super::devices::{Keyboards, configure};
 use crate::config::{Config, Output as Settings};
 use crate::cursor::Cursors;
 use crate::layout::{Available, choose_mode};
-use crate::render::{Element, Scene, color};
+use crate::render::{Element, Scene, background};
 use crate::state::State;
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
@@ -67,6 +67,8 @@ struct Head {
     dirty: bool,
     /// Whether the last picture is still on its way to the screen.
     waiting: bool,
+    /// Whether that picture was made while the screen was locked.
+    locked: bool,
 }
 
 pub fn init(
@@ -197,10 +199,37 @@ impl Backend {
         &mut self.renderer
     }
 
+    pub fn is_shown(&self) -> bool {
+        self.active
+    }
+
     pub fn queue_redraw(&mut self) {
         for head in &mut self.heads {
             head.dirty = true;
         }
+    }
+
+    fn crtc_of(&self, output: &Output) -> Option<crtc::Handle> {
+        let mut heads = self.heads.iter();
+        let head = heads.find(|head| head.output == *output)?;
+        Some(head.drm.crtc())
+    }
+
+    pub fn gamma_size(&self, output: &Output) -> Option<usize> {
+        let info = self.manager.device().get_crtc(self.crtc_of(output)?).ok()?;
+        let size = info.gamma_length() as usize;
+        (size > 0).then_some(size)
+    }
+
+    pub fn set_gamma(&self, output: &Output, table: &[u16]) -> io::Result<()> {
+        if !self.active {
+            // Another program has the GPU. Done when it is active again.
+            return Ok(());
+        }
+        let crtc = self.crtc_of(output).ok_or(io::ErrorKind::NotFound)?;
+        let (red, rest) = table.split_at(table.len() / 3);
+        let (green, blue) = rest.split_at(red.len());
+        self.manager.device().set_gamma(crtc, red, green, blue)
     }
 
     pub fn set_leds(&mut self, leds: LedState) {
@@ -316,6 +345,7 @@ impl Backend {
             drm,
             dirty: true,
             waiting: false,
+            locked: false,
         });
         Ok(output)
     }
@@ -371,6 +401,7 @@ impl State {
                 terminal.active = false;
                 terminal.libinput.suspend();
                 terminal.manager.pause();
+                self.confirm_lock();
                 // Nobody tells when they are released. For buttons, libinput does.
                 self.end_drag();
                 self.release_keys();
@@ -390,6 +421,7 @@ impl State {
                     head.dirty = true;
                 }
                 self.scan_outputs();
+                self.restore_gamma();
             }
         }
     }
@@ -405,6 +437,9 @@ impl State {
             if let Err(error) = head.drm.frame_submitted() {
                 tracing::warn!("cannot finish a picture: {error}");
                 head.dirty = true;
+            } else if head.locked {
+                let output = head.output.clone();
+                self.on_covered(&output);
             }
         }
     }
@@ -475,17 +510,18 @@ impl State {
             screens: &self.screens,
             screen,
             layers: &self.layers,
+            lock: self.lock.as_ref(),
             cursor: &self.cursor,
             named_cursor,
             pointer: pointer.map(|p| p.current_location()).unwrap_or_default(),
             region: Rectangle::from_size(size),
         };
         let elements = scene.elements(renderer);
-        // Around a fullscreen window that is smaller than the screen.
-        let background = match screen.has_fullscreen() {
-            true => Color32F::BLACK,
-            false => color(self.theme.colors.background),
-        };
+        let background = background(
+            self.lock.as_ref(),
+            screen.has_fullscreen(),
+            &self.theme.colors,
+        );
         // The other planes save little, and some drivers cannot combine them with
         // the one for the cursor.
         let flags =
@@ -503,6 +539,11 @@ impl State {
         if changed {
             head.drm.queue_frame(())?;
             head.waiting = true;
+            head.locked = self.lock.is_some();
+        } else if self.lock.is_some() {
+            // It shows this already.
+            let output = head.output.clone();
+            self.on_covered(&output);
         }
         Ok(changed)
     }

@@ -1,6 +1,11 @@
 //! The Wayland protocols that clients can use.
 
+pub mod capture;
+pub mod gamma;
+mod idle;
 pub mod layer_shell;
+pub mod session_lock;
+pub mod windows;
 mod workspaces;
 mod xdg_shell;
 
@@ -10,6 +15,7 @@ use smithay::input::keyboard::LedState;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
+use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities;
 use smithay::reexports::wayland_server::backend::ClientData;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
@@ -24,15 +30,20 @@ use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::{
     DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
 };
+use smithay::wayland::foreign_toplevel_list::ForeignToplevelListState;
+use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
+use smithay::wayland::idle_notify::IdleNotifierState;
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
 use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
     set_data_device_focus,
 };
+use smithay::wayland::selection::ext_data_control::{DataControlHandler, DataControlState};
 use smithay::wayland::selection::primary_selection::{
     PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
 };
+use smithay::wayland::session_lock::SessionLockManagerState;
 use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
@@ -42,6 +53,9 @@ use smithay::wayland::viewporter::ViewporterState;
 
 use crate::backend::Backend;
 use crate::state::State;
+use capture::CaptureState;
+use gamma::GammaState;
+use windows::WindowList;
 use workspaces::WorkspaceState;
 
 /// What Smithay remembers for each protocol.
@@ -53,16 +67,30 @@ pub struct Protocols {
     layer_shell: WlrLayerShellState,
     data_device: DataDeviceState,
     primary_selection: PrimarySelectionState,
+    data_control: DataControlState,
+    session_lock: SessionLockManagerState,
+    idle: IdleNotifierState<State>,
+    /// Surfaces that want to keep the screen on.
+    inhibitors: Vec<WlSurface>,
     pub workspaces: WorkspaceState,
+    pub windows: WindowList,
+    pub gamma: GammaState,
+    pub capture: CaptureState,
 }
 
 impl Protocols {
-    pub fn new(display: &DisplayHandle, backend: &mut Backend) -> Self {
+    pub fn new(
+        display: &DisplayHandle,
+        loop_handle: &LoopHandle<'static, State>,
+        backend: &mut Backend,
+    ) -> Self {
         // These exist as long as the display. There is nothing to remember.
         OutputManagerState::new_with_xdg_output::<State>(display);
         XdgDecorationState::new::<State>(display);
         CursorShapeManagerState::new::<State>(display);
         ViewporterState::new::<State>(display);
+        IdleInhibitManagerState::new::<State>(display);
+        let primary_selection = PrimarySelectionState::new::<State>(display);
         Self {
             compositor: CompositorState::new::<State>(display),
             shm: ShmState::new::<State>(display, Vec::new()),
@@ -74,8 +102,19 @@ impl Protocols {
             ),
             layer_shell: WlrLayerShellState::new::<State>(display),
             data_device: DataDeviceState::new::<State>(display),
-            primary_selection: PrimarySelectionState::new::<State>(display),
+            data_control: DataControlState::new::<State, _>(
+                display,
+                Some(&primary_selection),
+                |_| true,
+            ),
+            primary_selection,
+            session_lock: SessionLockManagerState::new::<State, _>(display, |_| true),
+            idle: IdleNotifierState::new(display, loop_handle.clone()),
+            inhibitors: Vec::new(),
             workspaces: WorkspaceState::new(display),
+            windows: WindowList::new(ForeignToplevelListState::new::<State>(display)),
+            gamma: GammaState::new(display),
+            capture: CaptureState::new(display),
         }
     }
 }
@@ -219,10 +258,17 @@ impl PrimarySelectionHandler for State {
     }
 }
 
+impl DataControlHandler for State {
+    fn data_control_state(&self) -> &DataControlState {
+        &self.protocols.data_control
+    }
+}
+
 smithay::delegate_compositor!(State);
 smithay::delegate_cursor_shape!(State);
 smithay::delegate_data_device!(State);
 smithay::delegate_dmabuf!(State);
+smithay::delegate_ext_data_control!(State);
 smithay::delegate_output!(State);
 smithay::delegate_primary_selection!(State);
 smithay::delegate_seat!(State);

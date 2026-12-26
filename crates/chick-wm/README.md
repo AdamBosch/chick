@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** in progress. Milestones 1 to 5 are done, and ext-workspace from 6. The user ran it from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Several outputs were also tested in a split window.
+**Status:** in progress. Milestones 1 to 6 are done. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all, because a window has none.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
@@ -25,7 +25,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 3. ~~Floating, fullscreen, mouse move and resize~~ (done)
 4. ~~Layer shell, so the bar, wallpaper and launcher work~~ (done)
 5. ~~Real hardware: DRM, libinput, session handling, multiple monitors and hotplug~~ (done)
-6. Session lock, idle notify, gamma control, data control, image capture, ~~ext-workspace~~ (done): everything the other packages use
+6. ~~Session lock, idle notify, gamma control, data control, image capture, ext-workspace: everything the other packages use~~ (done)
 7. IPC server through `chick-ipc`, and live config reload
 8. XWayland
 9. Looks: rounded corners, blur, animations
@@ -75,6 +75,9 @@ Not there yet:
 - Actions for later milestones are accepted in the config, but only log a warning: scratchpads, modes and reload.
 - No rules to float certain programs, or to put them on a workspace.
 - Touchpad gestures, touchscreens and tablets do nothing. Outputs cannot be rotated.
+- While the screen is locked, no binding works, not even for the volume.
+- Pictures for other programs go through shared memory, not DMA-BUF. Pictures of windows leave out the pointer and menus, and a window on a hidden workspace does not draw anything new.
+- Outputs cannot be turned off (`wlr-output-power-management`), so `chick-idle` cannot either.
 - Only one GPU is used. Monitors on a second one stay dark.
 - The icon under the pointer during drag and drop is not drawn.
 
@@ -109,6 +112,15 @@ Not there yet:
 - Animated cursors only show their first picture, so that waiting costs no power.
 - `smithay` needs `unsafe` to make an EGL display and a renderer. That is in one function in `tty.rs`.
 
+- `State::lock` hides everything else at once, in drawing, input and captures. The client hears `locked` only after every output showed such a picture. On a terminal that is not shown, that is right away.
+- If the locker dies, the screen turns to the `urgent` colour and stays locked. Another locker can take over, from another terminal.
+- While locked, no action runs, not even the built-in quit, since there can be an open shell behind it. Switching terminals still works.
+- `unlock_and_destroy` is checked before Smithay sees it. Smithay 0.7.1 sends an error if a client never got the lock, but unlocks anyway, so any program could have opened the screen. Check this again when updating Smithay.
+- Menus cannot take the keyboard while locked, because they would get the password.
+- `idle-inhibit` only counts for surfaces that can be seen, and not while locked.
+- Image capture and gamma control are written by hand, because Smithay 0.7.1 has neither. A capture session keeps its last picture, so it knows what changed, and answers at most once for each picture the output can show.
+- Like in sway and mango, every client can use all protocols, also those to capture the screen or read the clipboard.
+
 ## On real hardware
 It takes over the terminal if neither `WAYLAND_DISPLAY` nor `DISPLAY` is set. It needs logind or seatd.
 
@@ -119,8 +131,10 @@ cargo build --release --workspace
 Then switch to a spare terminal with `ctrl+alt+F3`, log in, go to this folder and run:
 
 ```bash
-env PATH="$PWD/target/release:$PATH" RUST_LOG=info,chick_wm=debug chick-wm kitty 2> ~/chick-wm.log
+exec env PATH="$PWD/target/release:$PATH" CHICK_LOG=debug chick-wm kitty 2> ~/chick-wm.log
 ```
+
+`exec` matters for the lock screen: without it, a crash would leave an open shell behind.
 
 `ctrl+alt+shift+q` quits, and `ctrl+alt+F1` goes back to the first terminal. If it hangs, neither works, because it handles the keys itself. Then end it through SSH, so save your work in the other session first.
 
@@ -153,7 +167,9 @@ What to check on hardware after changing this backend:
 3. `ctrl+alt+F1` and back, a few times, also with a video playing
 4. Unplugging HDMI and plugging it in again, also while another terminal is shown
 5. Closing the lid or suspending, and waking up
-6. Quitting, which should bring the text of the terminal back
+6. Quitting, which should log out of the terminal
+7. `chick-sunset`, also after switching terminals and after unplugging a monitor. Its colours should be gone when it ends.
+8. `chick-lock` (set it up first, see its README), with another terminal logged in to be safe. Also: switch terminals and back, unplug a monitor, suspend with `chick-idle` running.
 
 ## Testing it without touching the live session
 Start a second, headless mango with its own `XDG_RUNTIME_DIR` and without `DBUS_SESSION_BUS_ADDRESS` (otherwise it changes the environment of the user's systemd session):
@@ -162,7 +178,9 @@ Start a second, headless mango with its own `XDG_RUNTIME_DIR` and without `DBUS_
 env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY XDG_RUNTIME_DIR=/some/dir WLR_BACKENDS=headless mango -c test.conf
 ```
 
-Run `chick-wm` in it, press `ctrl+alt+shift+o` for a second output, take pictures with `grim`, and send input with the virtual keyboard and pointer protocols.
+Run `chick-wm` in it, press `ctrl+alt+shift+o` for a second output, take pictures with `grim`, and send input with the virtual keyboard and pointer protocols. mango swallows the first key of each new virtual keyboard, so send one that does nothing first.
+
+For `chick-lock`, `bwrap --unshare-user --uid 0 --gid 0 --dev-bind / / --bind PAMDIR /etc/pam.d --bind SHADOW /etc/shadow` with a `pam_unix` rule and an own shadow file gives a test password for `root`.
 
 ## Behaviour to match
 The user's current config is `~/.config/mango/config.conf`: 9 workspaces each tied to a monitor, tiling with a 0.55 master split, `SUPER`+`hjkl` focus, scratchpads, `us,se` layouts, 5 to 7 px gaps, radius 10, blur, short animations.

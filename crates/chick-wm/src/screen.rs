@@ -8,6 +8,8 @@ use std::time::Duration;
 use smithay::backend::renderer::element::solid::SolidColorBuffer;
 use smithay::desktop::Window;
 use smithay::desktop::space::SpaceElement;
+use smithay::desktop::utils::send_frames_surface_tree;
+use smithay::input::pointer::CursorImageStatus;
 use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -81,7 +83,7 @@ impl Screen {
     }
 
     /// The time between two pictures.
-    fn frame(&self) -> Duration {
+    pub fn frame(&self) -> Duration {
         let refresh = self.output.current_mode().map_or(60_000, |m| m.refresh);
         Duration::from_secs(1000) / u32::try_from(refresh).unwrap_or(0).clamp(10_000, 1_000_000)
     }
@@ -197,6 +199,7 @@ impl State {
             stays
         });
         self.workspaces.remove_output(&output.name());
+        self.protocols.gamma.remove_output(output);
         self.display.disable_global::<Self>(screen.global.clone());
         let global = screen.global;
         let timer = Timer::from_duration(GRACE);
@@ -241,6 +244,13 @@ impl State {
         };
         let time = self.started.elapsed();
         let now = Some(Duration::ZERO);
+        if let Some(lock) = &self.lock {
+            // Nothing else can be seen.
+            if let Some(surface) = lock.surface_on(output) {
+                send_frames_surface_tree(surface, output, time, now, |_, _| Some(output.clone()));
+            }
+            return self.send_cursor_frame(output);
+        }
         for placed in windows_on(&self.screens, screen) {
             let window = &placed.window;
             window.send_frame(output, time, now, |_, _| Some(output.clone()));
@@ -252,14 +262,14 @@ impl State {
                 surface.send_frame(output, time, now, |_, _| Some(output.clone()));
             }
         }
-        if let smithay::input::pointer::CursorImageStatus::Surface(surface) = &self.cursor {
-            smithay::desktop::utils::send_frames_surface_tree(
-                surface,
-                output,
-                time,
-                now,
-                |_, _| Some(output.clone()),
-            );
+        self.send_cursor_frame(output);
+    }
+
+    fn send_cursor_frame(&self, output: &Output) {
+        if let CursorImageStatus::Surface(surface) = &self.cursor {
+            let time = self.started.elapsed();
+            let now = Some(Duration::ZERO);
+            send_frames_surface_tree(surface, output, time, now, |_, _| Some(output.clone()));
         }
     }
 

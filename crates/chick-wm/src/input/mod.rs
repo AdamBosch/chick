@@ -33,6 +33,12 @@ enum Press {
 
 impl State {
     pub fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        if !matches!(
+            event,
+            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
+        ) {
+            self.on_activity();
+        }
         match event {
             InputEvent::Keyboard { event } => self.on_key::<B>(&event),
             InputEvent::PointerMotionAbsolute { event } => {
@@ -101,6 +107,7 @@ impl State {
             } else if this.backend.is_nested() && all == [true; 3] && symbol == Some(Keysym::o) {
                 Press::Plug
             } else if let Some(action) = symbol.and_then(|symbol| this.binds.get(modifiers, symbol))
+                && !this.is_locked()
             {
                 Press::Action(action.clone())
             } else {
@@ -139,7 +146,7 @@ impl State {
         }
     }
 
-    fn stop_repeat(&mut self) {
+    pub fn stop_repeat(&mut self) {
         if let Some(token) = self.pressed.repeat.take() {
             self.loop_handle.remove(token);
         }

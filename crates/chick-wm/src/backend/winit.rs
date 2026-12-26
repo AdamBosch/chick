@@ -7,7 +7,7 @@ use std::error::Error;
 
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::{Color32F, Frame, Renderer};
+use smithay::backend::renderer::{Frame, Renderer};
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
@@ -16,7 +16,7 @@ use smithay::reexports::winit::dpi::LogicalSize;
 use smithay::reexports::winit::window::Window;
 use smithay::utils::{Physical, Rectangle, Size, Transform};
 
-use crate::render::{Scene, color};
+use crate::render::{Scene, background};
 use crate::screen::Screen;
 use crate::state::State;
 
@@ -150,6 +150,9 @@ impl State {
                 }
                 let outputs = self.screens.iter().map(|screen| screen.output.clone());
                 for output in outputs.collect::<Vec<_>>() {
+                    if result.is_ok() {
+                        self.on_covered(&output);
+                    }
                     match result {
                         // The window tells when it is time for the next frame.
                         Ok(true) => self.send_frames(&output),
@@ -187,6 +190,7 @@ impl State {
                 screens: &self.screens,
                 screen,
                 layers: &self.layers,
+                lock: self.lock.as_ref(),
                 cursor: &self.cursor,
                 // The window shows it.
                 named_cursor: None,
@@ -196,11 +200,11 @@ impl State {
             elements.extend(scene.elements(graphics.renderer()));
             x += part.w;
         }
-        // Around a fullscreen window that is smaller than the screen.
-        let background = match self.screens.iter().any(Screen::has_fullscreen) {
-            true => Color32F::BLACK,
-            false => color(self.theme.colors.background),
-        };
+        let background = background(
+            self.lock.as_ref(),
+            self.screens.iter().any(Screen::has_fullscreen),
+            &self.theme.colors,
+        );
 
         {
             // The age can only be asked while OpenGL draws to the window, which it

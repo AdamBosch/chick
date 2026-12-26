@@ -126,6 +126,7 @@ fn run(config: Option<PathBuf>, command: &[OsString]) -> Result<(), Box<dyn Erro
         let result = display.dispatch_clients(state).and_then(|_| {
             state.popups.cleanup();
             state.redraw();
+            state.serve_captures();
             display.flush_clients()
         });
         if let Err(error) = result {

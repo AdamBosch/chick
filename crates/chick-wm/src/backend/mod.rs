@@ -5,6 +5,7 @@ mod tty;
 mod winit;
 
 use std::error::Error;
+use std::io;
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::format::FormatSet;
@@ -13,6 +14,7 @@ use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::input::keyboard::LedState;
 use smithay::input::pointer::CursorImageStatus;
+use smithay::output::Output;
 use smithay::reexports::calloop::LoopHandle;
 
 use crate::config::Config;
@@ -77,10 +79,36 @@ impl Backend {
         }
     }
 
-    fn renderer(&mut self) -> &mut GlesRenderer {
+    /// Whether the user can see the outputs. Not while another virtual terminal is
+    /// shown.
+    pub fn is_shown(&self) -> bool {
+        match self {
+            Self::Window(_) => true,
+            Self::Terminal(terminal) => terminal.is_shown(),
+        }
+    }
+
+    pub fn renderer(&mut self) -> &mut GlesRenderer {
         match self {
             Self::Window(window) => window.renderer(),
             Self::Terminal(terminal) => terminal.renderer(),
+        }
+    }
+
+    /// How many steps the colours of an output have, if they can be changed.
+    pub fn gamma_size(&self, output: &Output) -> Option<usize> {
+        match self {
+            Self::Window(_) => None,
+            Self::Terminal(terminal) => terminal.gamma_size(output),
+        }
+    }
+
+    /// Changes the colours of an output. The table has all of red, then green, then
+    /// blue.
+    pub fn set_gamma(&self, output: &Output, table: &[u16]) -> io::Result<()> {
+        match self {
+            Self::Window(_) => Err(io::ErrorKind::Unsupported.into()),
+            Self::Terminal(terminal) => terminal.set_gamma(output, table),
         }
     }
 

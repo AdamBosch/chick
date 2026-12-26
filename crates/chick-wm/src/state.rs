@@ -10,6 +10,7 @@ use std::time::Instant;
 use chick_common::theme::Theme;
 use smithay::backend::renderer::element::solid::SolidColorBuffer;
 use smithay::desktop::space::SpaceElement;
+use smithay::desktop::utils::under_from_surface_tree;
 use smithay::desktop::{PopupManager, Window, WindowSurfaceType};
 use smithay::input::keyboard::XkbConfig;
 use smithay::input::pointer::{CursorImageStatus, MotionEvent};
@@ -38,6 +39,7 @@ use crate::layout::{
     Direction, Full, Mode as WindowMode, Options, Place, Rect, Workspaces, confine,
 };
 use crate::protocols::layer_shell::{Layer, visible_on};
+use crate::protocols::session_lock::Lock;
 use crate::protocols::{ClientState, Protocols};
 use crate::screen::{Placed, Screen, describe, windows_on};
 use chick_ipc::{Action, LayoutTarget, Step, Toward, WorkspaceTarget};
@@ -47,6 +49,7 @@ type Found = (WlSurface, Point<f64, Logical>);
 
 /// What a surface belongs to.
 enum Owner<'a> {
+    Lock,
     Window(&'a Placed),
     Layer(&'a Layer),
 }
@@ -76,6 +79,8 @@ pub struct State {
     pub layers: Vec<Layer>,
     /// The layer that was clicked last, if no window got the focus since.
     pub clicked_layer: Option<WlSurface>,
+    /// Set while the screen is locked.
+    pub lock: Option<Lock>,
     /// The outputs in use. There can be none for a while.
     pub screens: Vec<Screen>,
 
@@ -102,7 +107,7 @@ impl State {
         let loop_handle = event_loop.handle();
         let socket = listen(display, &loop_handle)?;
 
-        let protocols = Protocols::new(&handle, &mut backend);
+        let protocols = Protocols::new(&handle, &loop_handle, &mut backend);
 
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&handle, "seat0");
@@ -139,6 +144,7 @@ impl State {
             unmapped: Vec::new(),
             layers: Vec::new(),
             clicked_layer: None,
+            lock: None,
             screens: Vec::new(),
             pointer_output: None,
             seat_state,
@@ -185,6 +191,10 @@ impl State {
     }
 
     pub fn run(&mut self, action: Action) {
+        if self.is_locked() {
+            // This includes quitting: what is behind it can be an open terminal.
+            return tracing::debug!("ignored while the screen is locked: {action}");
+        }
         tracing::debug!("action: {action}");
         let area = self.area();
         let before = self.workspaces.focused_output().map(str::to_owned);
@@ -352,6 +362,7 @@ impl State {
     /// called whenever windows, workspaces or the screen change.
     pub fn arrange(&mut self) {
         self.arrange_layers();
+        self.arrange_lock();
         if let Some(drag) = &self.drag {
             let window = &drag.window;
             let shown = self.workspaces.output_with(window).is_some();
@@ -383,12 +394,16 @@ impl State {
         let focused = self.workspaces.active().focused().filter(|_| shown);
         let window = focused.and_then(|window| window.wl_surface().map(|s| s.into_owned()));
         let layer = self.layer_with_keyboard();
-        let surface = layer.map(|layer| layer.wl_surface().clone()).or(window);
+        let surface = match self.is_locked() {
+            true => self.lock_with_keyboard(),
+            false => layer.map(|layer| layer.wl_surface().clone()).or(window),
+        };
         if let Some(keyboard) = self.seat.get_keyboard()
             && keyboard.current_focus() != surface
         {
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
+        self.update_inhibition();
         let statuses = self.workspaces.statuses();
         let outputs: Vec<Output> = self.screens.iter().map(|s| s.output.clone()).collect();
         self.protocols
@@ -632,6 +647,7 @@ impl State {
             let workspace = self.workspaces.active_mut();
             workspace.set_full(&window, Some(Full::Fullscreen));
         }
+        self.protocols.windows.add(&window);
         self.arrange();
     }
 
@@ -676,6 +692,7 @@ impl State {
         if self.hovered.as_ref() == Some(window) {
             self.hovered = None;
         }
+        self.protocols.windows.remove(window);
         if self.workspaces.remove(window) {
             self.arrange();
         }
@@ -693,14 +710,14 @@ impl State {
     pub fn placed_under(&self, position: Point<f64, Logical>) -> Option<&Placed> {
         match self.under(position)?.1 {
             Owner::Window(placed) => Some(placed),
-            Owner::Layer(_) => None,
+            Owner::Layer(_) | Owner::Lock => None,
         }
     }
 
     pub fn layer_under(&self, position: Point<f64, Logical>) -> Option<&Layer> {
         match self.under(position)?.1 {
             Owner::Layer(layer) => Some(layer),
-            Owner::Window(_) => None,
+            Owner::Window(_) | Owner::Lock => None,
         }
     }
 
@@ -708,6 +725,12 @@ impl State {
     /// is the same as in [`crate::render::Scene`].
     fn under(&self, position: Point<f64, Logical>) -> Option<(Option<Found>, Owner<'_>)> {
         let screen = self.screen_at(position)?;
+        if let Some(lock) = &self.lock {
+            let origin = Point::from((screen.rect.x, screen.rect.y));
+            let surface = lock.surface_on(&screen.output)?;
+            let found = under_from_surface_tree(surface, position, origin, WindowSurfaceType::ALL)?;
+            return Some((Some((found.0, found.1.to_f64())), Owner::Lock));
+        }
         let fullscreen = screen.has_fullscreen();
         let layer = |layer: &Layer, kind| {
             let origin = Point::from((layer.rect.x, layer.rect.y));

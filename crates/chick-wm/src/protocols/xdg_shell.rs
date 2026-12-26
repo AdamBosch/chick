@@ -134,6 +134,16 @@ impl XdgShellHandler for State {
         }
     }
 
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_of(surface.wl_surface()) {
+            self.protocols.windows.update(&window);
+        }
+    }
+
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.title_changed(surface);
+    }
+
     // Many programs maximize themselves when they start, which makes no sense
     // with tiling. So only the user can do it. An answer is still required.
     fn maximize_request(&mut self, surface: ToplevelSurface) {
@@ -187,6 +197,10 @@ impl XdgShellHandler for State {
         let Some(seat) = Seat::<Self>::from_resource(&seat) else {
             return;
         };
+        if self.is_locked() {
+            // It would get the password.
+            return surface.send_popup_done();
+        }
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&kind) else {
             return;
