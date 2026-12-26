@@ -2,13 +2,13 @@
 
 A self-made Wayland desktop in Rust: a window manager and the programs around it, replacing the Hyprland and sway tools.
 
-Nothing is implemented yet. Each package has a README with its goal, protocols, milestones and pitfalls.
+Work in progress: the table below shows what is built. Each package has a README with its goal, protocols, milestones and pitfalls.
 
 ## Packages, in suggested build order
 
 | # | Package | What it is | Replaces | Status |
 | --- | --- | --- | --- | --- |
-| 1 | [chick-common](crates/chick-common/README.md) | Shared config loading, theme, paths and logging | shared library | not started |
+| 1 | [chick-common](crates/chick-common/README.md) | Shared config loading, theme, paths and logging | shared library | usable |
 | 2 | [chick-ui](crates/chick-ui/README.md) | Wayland client toolkit: surfaces, input and drawing | shared library | not started |
 | 3 | [chick-paper](crates/chick-paper/README.md) | Wallpaper daemon | hyprpaper, swaybg | not started |
 | 4 | [chick-sunset](crates/chick-sunset/README.md) | Night light daemon | hyprsunset, gammastep | not started |
