@@ -71,6 +71,7 @@ impl State {
         self.theme = theme;
         self.stop_repeat();
         self.modes = self.config.key_modes(self.backend.is_nested());
+        self.always_binds = self.config.always_binds(self.backend.is_nested());
         if !self.modes.contains_key(&self.mode) {
             self.mode = chick_ipc::DEFAULT_MODE.to_owned();
         }

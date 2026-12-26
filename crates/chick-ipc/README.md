@@ -2,7 +2,7 @@
 
 Message types and client for talking to chick-wm.
 
-**Status:** usable (all milestones done). Only tested against a fake server, because `chick-wm` does not exist yet.
+**Status:** usable (all milestones done). `chick-wm` serves it.
 
 ## Goal
 The contract between `chick-wm` and the programs that control or observe it.

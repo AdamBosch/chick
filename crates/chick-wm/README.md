@@ -54,6 +54,7 @@ Built-in bindings. `mod` is `super`, or `alt` in a window, because the composito
 | `mod+shift+Tab` | `focus next` |
 | `mod+arrows` | `resize` |
 | `mod+shift+r` | `reload` |
+| `mod+z`, `mod+shift+z` | `toggle-scratchpad`, `move-to-scratchpad` |
 | `mod+v` | `toggle-floating` |
 | `mod+f`, `mod+shift+f` | `toggle-maximized`, `toggle-fullscreen` |
 | `mod+n` | `layout next` |
@@ -70,13 +71,13 @@ With the mouse, which cannot be changed yet apart from `mod`:
 - `mod+right` resizes from the closest corner. Between tiles, the closest borders move.
 - Title bars and edges that programs draw themselves work too.
 
-Dialogs and windows with a fixed size float by themselves.
+Dialogs and windows with a fixed size float by themselves. `[[rules]]` in the config change how certain windows open.
+
+Scratchpads hold windows that are hidden until they are needed. The one without a name takes any window with `move-to-scratchpad`, and shows them one at a time. Those with a name belong to a program, which `toggle-scratchpad NAME` also starts.
 
 Not there yet:
-- Actions for later milestones are accepted in the config, but only log a warning: scratchpads.
-- No rules to float certain programs, or to put them on a workspace.
 - Touchpad gestures, touchscreens and tablets do nothing. Outputs cannot be rotated.
-- While the screen is locked, no binding works, not even for the volume.
+- While the screen is locked, only `[locked_binds]` work, which can only run commands.
 - Pictures for other programs go through shared memory, not DMA-BUF. Pictures of windows leave out the pointer and menus, and a window on a hidden workspace does not draw anything new.
 - Outputs cannot be turned off (`wlr-output-power-management`), so `chick-idle` cannot either.
 - Only one GPU is used. Monitors on a second one stay dark.
@@ -126,6 +127,9 @@ Not there yet:
 - The file is not watched, because editors save unfinished work too.
 - A mode only has its own bindings and Escape, so a typing mistake cannot trap the user in it.
 - `ipc.rs` never waits. It drops clients that leave more than 1 MiB unread. Events are compared with the last ones sent before each wait, so nothing else has to announce changes.
+
+- A window in a scratchpad is on no workspace while it is hidden (`State::scratchpads`). When shown, it is a normal floating window, on whatever workspace has the focus.
+- Rules only look at a window when it opens, so a title that changes later does nothing. Patterns only know `*`, which needs no library.
 
 ## On real hardware
 It takes over the terminal if neither `WAYLAND_DISPLAY` nor `DISPLAY` is set. It needs logind or seatd.

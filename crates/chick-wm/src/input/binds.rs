@@ -141,6 +141,8 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("mod+Up", "resize 0 -50"),
     ("mod+Down", "resize 0 50"),
     ("mod+shift+r", "reload"),
+    ("mod+z", "toggle-scratchpad"),
+    ("mod+shift+z", "move-to-scratchpad"),
     ("mod+v", "toggle-floating"),
     ("mod+f", "toggle-maximized"),
     ("mod+shift+f", "toggle-fullscreen"),
@@ -217,6 +219,11 @@ impl Binds {
         Modifiers::from(modifiers) == main
     }
 
+    /// Like [`Self::get`], without the one that always quits.
+    pub fn get_own(&self, modifiers: &ModifiersState, key: Keysym) -> Option<&Action> {
+        self.binds.get(&(Modifiers::from(modifiers), key))
+    }
+
     /// `key` is what the key gives without modifiers.
     pub fn get(&self, modifiers: &ModifiersState, key: Keysym) -> Option<&Action> {
         let pressed = (Modifiers::from(modifiers), key);
@@ -236,6 +243,19 @@ pub fn terminal(key: Keysym) -> Option<i32> {
 }
 
 /// Whether to do it again and again while the key is held.
+/// Whether this is a key such as for the volume, where holding it makes sense.
+pub fn is_step(key: Keysym) -> bool {
+    matches!(
+        key,
+        Keysym::XF86_AudioRaiseVolume
+            | Keysym::XF86_AudioLowerVolume
+            | Keysym::XF86_MonBrightnessUp
+            | Keysym::XF86_MonBrightnessDown
+            | Keysym::XF86_KbdBrightnessUp
+            | Keysym::XF86_KbdBrightnessDown
+    )
+}
+
 pub fn repeats(action: &Action) -> bool {
     matches!(
         action,

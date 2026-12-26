@@ -42,8 +42,11 @@ use crate::layout::{
 };
 use crate::protocols::layer_shell::{Layer, visible_on};
 use crate::protocols::session_lock::Lock;
+use crate::protocols::windows::names;
 use crate::protocols::{ClientState, Protocols};
 use crate::reload::keymap;
+use crate::rules::{Wishes, wishes};
+use crate::scratchpad::Scratchpads;
 use crate::screen::{Placed, Screen, describe, windows_on};
 use chick_ipc::{Action, DEFAULT_MODE, LayoutTarget, Step, Toward, WorkspaceTarget};
 
@@ -73,6 +76,8 @@ pub struct State {
     pub options: Options,
     /// The sets of key bindings, by name.
     pub modes: HashMap<String, Binds>,
+    /// Work in every mode, and while the screen is locked.
+    pub always_binds: Binds,
     /// The set in use. It always exists.
     pub mode: String,
 
@@ -82,6 +87,7 @@ pub struct State {
     pub popups: PopupManager,
 
     pub workspaces: Workspaces<Window>,
+    pub scratchpads: Scratchpads<Window>,
     /// Windows that have nothing to show yet.
     pub unmapped: Vec<Window>,
     /// Bars, wallpapers and so on. Newer ones are in front of older ones.
@@ -143,6 +149,7 @@ impl State {
             started: Instant::now(),
             workspaces: Workspaces::new(&layouts, &homes, &options),
             modes: config.key_modes(backend.is_nested()),
+            always_binds: config.always_binds(backend.is_nested()),
             mode: DEFAULT_MODE.to_owned(),
             options,
             config_path: None,
@@ -152,6 +159,7 @@ impl State {
             protocols,
             ipc,
             popups: PopupManager::default(),
+            scratchpads: Scratchpads::default(),
             unmapped: Vec::new(),
             layers: Vec::new(),
             clicked_layer: None,
@@ -194,6 +202,10 @@ impl State {
         }
     }
 
+    pub fn start_shell(&mut self, command: &str) {
+        self.start(OsStr::new("sh"), &["-c", command]);
+    }
+
     /// What is left for windows on the output with the focus, from its corner.
     pub fn area(&self) -> Rect {
         let screen = self.focused_screen();
@@ -212,7 +224,7 @@ impl State {
         let before = self.workspaces.focused_output().map(str::to_owned);
         match action {
             Action::Spawn(command) => {
-                self.start(OsStr::new("sh"), &["-c", &command]);
+                self.start_shell(&command);
                 return Ok(());
             }
             Action::Close => {
@@ -305,9 +317,8 @@ impl State {
                         .move_to_output(&window, &name, &self.options);
                 }
             }
-            Action::ToggleScratchpad(_) | Action::MoveToScratchpad => {
-                return Err(format!("`{action}` is not supported yet"));
-            }
+            Action::ToggleScratchpad(name) => self.toggle_scratchpad(name.as_deref())?,
+            Action::MoveToScratchpad => self.move_to_scratchpad(),
         }
         // The rest is about windows.
         self.clicked_layer = None;
@@ -374,7 +385,12 @@ impl State {
 
     /// Finds a window, mapped or not, by its main surface.
     pub fn window_of(&self, surface: &WlSurface) -> Option<Window> {
-        let mut all = self.workspaces.windows().chain(&self.unmapped);
+        let hidden = self.scratchpads.hidden();
+        let mut all = self
+            .workspaces
+            .windows()
+            .chain(&self.unmapped)
+            .chain(hidden);
         all.find(|window| window.wl_surface().as_deref() == Some(surface))
             .cloned()
     }
@@ -602,7 +618,8 @@ impl State {
     /// Tells a new window which size it will get, so that it draws only once.
     pub fn configure_new(&self, window: &Window) {
         let area = self.area();
-        let place = if wants_fullscreen(window) {
+        let (wishes, _) = self.wishes(window);
+        let place = if wishes.fullscreen == Some(true) {
             let screen = self.focused_screen().map_or(area, |screen| screen.rect);
             Place {
                 window: window.clone(),
@@ -611,12 +628,12 @@ impl State {
                 wanted: Some((screen.w, screen.h)),
                 hidden: false,
             }
-        } else if wants_to_float(window) {
+        } else if wishes.floating == Some(true) {
             Place {
                 window: window.clone(),
                 rect: area,
                 mode: WindowMode::Floating,
-                wanted: None,
+                wanted: wishes.size,
                 hidden: false,
             }
         } else {
@@ -636,6 +653,29 @@ impl State {
         }
     }
 
+    /// How a window should open: what it asks for, unless the config says something
+    /// else. Also the name of the scratchpad it goes to.
+    fn wishes(&self, window: &Window) -> (Wishes, Option<String>) {
+        let (title, app_id) = names(window);
+        let mut wishes = wishes(&self.config.rules, &app_id, &title);
+        let mut pads = self.config.scratchpads.iter();
+        let pad = pads.find(|(name, pad)| {
+            let mut pattern = pad.app_id.iter();
+            pattern.any(|pattern| pattern.matches(&app_id)) && self.scratchpads.is_empty(name)
+        });
+        if let Some((_, pad)) = pad {
+            wishes.floating = Some(true);
+            wishes.size = pad.size.map(|(w, h)| (w.into(), h.into())).or(wishes.size);
+        }
+        wishes
+            .floating
+            .get_or_insert_with(|| wants_to_float(window));
+        wishes
+            .fullscreen
+            .get_or_insert_with(|| wants_fullscreen(window));
+        (wishes, pad.map(|(name, _)| name.clone()))
+    }
+
     /// The size a window takes, with its border.
     fn outer_size(&self, window: &Window) -> (i32, i32) {
         let size = window.geometry().size;
@@ -646,8 +686,31 @@ impl State {
     pub fn map(&mut self, window: Window) {
         self.unmapped.retain(|other| *other != window);
         self.clicked_layer = None;
-        let fullscreen = wants_fullscreen(&window);
-        if wants_to_float(&window) {
+        let (wishes, scratchpad) = self.wishes(&window);
+        let fullscreen = wishes.fullscreen == Some(true);
+        if scratchpad.is_some() {
+            self.scratchpads.add(window.clone(), scratchpad);
+        }
+        let target = wishes.workspace.map(|number| number.saturating_sub(1));
+        let target = target.filter(|index| *index != self.workspaces.active_index());
+        if let Some(index) = target
+            && let Some(status) = self.workspaces.statuses().into_iter().nth(index)
+        {
+            // It opens there without disturbing anyone.
+            let screen = status.output.and_then(|name| self.screen_named(&name));
+            let area = screen.map_or(self.area(), |screen| screen.area);
+            let size = wishes.size.unwrap_or_else(|| self.outer_size(&window));
+            if let Some(workspace) = self.workspaces.get_mut(index) {
+                match wishes.floating {
+                    Some(true) => workspace.insert_floating_as(window.clone(), size, area),
+                    _ => workspace.insert(window.clone(), &self.options),
+                }
+                workspace.set_full(&window, fullscreen.then_some(Full::Fullscreen));
+            }
+            self.protocols.windows.add(&window);
+            return self.arrange();
+        }
+        if wishes.floating == Some(true) {
             let parent = window.toplevel().and_then(|toplevel| toplevel.parent());
             let parent = parent.and_then(|parent| self.window_of(&parent));
             let screen = parent.as_ref().and_then(|parent| self.screen_with(parent));
@@ -663,12 +726,16 @@ impl State {
             let area = self.area();
             let within = within.map_or(area, |(_, rect)| rect);
             // It had no chance yet to take the size of a normal window.
-            let size = match fullscreen {
-                true => (area.w * 3 / 4, area.h * 3 / 4),
-                false => self.outer_size(&window),
+            let size = match (wishes.size, fullscreen) {
+                (Some(size), _) => size,
+                (None, true) => (area.w * 3 / 4, area.h * 3 / 4),
+                (None, false) => self.outer_size(&window),
             };
             let workspace = self.workspaces.active_mut();
             workspace.insert_floating(window.clone(), size, within, area);
+            if wishes.size.is_some() {
+                workspace.keep_float_size(&window);
+            }
         } else {
             let workspace = self.workspaces.active_mut();
             workspace.insert(window.clone(), &self.options);
@@ -706,6 +773,8 @@ impl State {
                 workspace.set_full(window, on.then_some(Full::Fullscreen));
                 self.arrange();
             }
+        } else if self.scratchpads.is_hidden(window) {
+            // It only comes back when the user wants it.
         } else if let Some(toplevel) = window.toplevel() {
             // Remembered here until it is mapped.
             toplevel.with_pending_state(|state| {
@@ -723,6 +792,7 @@ impl State {
             self.hovered = None;
         }
         self.protocols.windows.remove(window);
+        self.scratchpads.remove(window);
         if self.workspaces.remove(window) {
             self.arrange();
         }

@@ -55,8 +55,31 @@ outputs = {} # the output some belong to, such as { 1 = "HDMI-A-1", 2 = "eDP-1" 
 # "mod+shift+q" = "quit"
 # "mod+m" = "none"
 
+# These also work in every mode, and while the screen is locked. They can only run
+# commands.
+[locked_binds]
+# XF86AudioRaiseVolume = "spawn wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"
+
 # Other sets of bindings. "mode resize" starts using this one, and "mode default" goes
 # back. Until then, only these work. Escape goes back too, unless it is set here.
 # [modes.resize]
 # h = "resize -10 0"
 # l = "resize 10 0"
+
+# A program that `toggle-scratchpad notes` shows and hides, or starts. Its window is found
+# by its `app_id`, which can contain `*` for anything.
+# [scratchpads.notes]
+# command = "obsidian"
+# app_id = "obsidian"
+# size = [1280, 800]
+
+# How certain windows open. `app_id` and `title` say which ones. If more than one rule
+# matches, the later one wins.
+# [[rules]]
+# app_id = "firefox"
+# workspace = 1
+# [[rules]]
+# title = "*picture-in-picture*"
+# floating = true
+# size = [480, 270]
+# fullscreen = false

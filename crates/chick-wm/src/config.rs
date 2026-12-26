@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, de};
 
 use crate::input::binds::{Binds, Chord, Modifier};
 use crate::layout::{LayoutKind, ModeRequest, Options};
+use crate::rules::{Pattern, Rule};
 use chick_ipc::{Action, ActionError, DEFAULT_MODE};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -24,9 +25,14 @@ pub struct Config {
     pub outputs: HashMap<String, Output>,
     /// On top of the ones that are built in.
     pub binds: HashMap<Chord, Bind>,
+    /// These also work while the screen is locked, and can only run commands.
+    #[serde(deserialize_with = "only_commands")]
+    pub locked_binds: HashMap<Chord, Bind>,
     /// Other sets of key bindings, by the name that `mode` uses.
     #[serde(deserialize_with = "modes")]
     pub modes: HashMap<String, HashMap<Chord, Bind>>,
+    pub scratchpads: HashMap<String, Scratchpad>,
+    pub rules: Vec<Rule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -124,6 +130,17 @@ pub struct Workspaces {
     pub outputs: BTreeMap<usize, String>,
 }
 
+/// A scratchpad with a name, for one program.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Scratchpad {
+    /// Starts it, if it is not running.
+    pub command: String,
+    /// The first window of this program goes there.
+    pub app_id: Option<Pattern>,
+    pub size: Option<(u16, u16)>,
+}
+
 /// What a key binding in the config is set to.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(try_from = "String")]
@@ -154,7 +171,10 @@ impl Default for Config {
             workspaces: Workspaces::default(),
             outputs: HashMap::new(),
             binds: HashMap::new(),
+            locked_binds: HashMap::new(),
             modes: HashMap::new(),
+            scratchpads: HashMap::new(),
+            rules: Vec::new(),
         }
     }
 }
@@ -270,6 +290,18 @@ impl Config {
         modes
     }
 
+    /// The key bindings that always work.
+    pub fn always_binds(&self, nested: bool) -> Binds {
+        let modifier = if nested {
+            self.nested_mod
+        } else {
+            self.modifier
+        };
+        let mut binds = Binds::empty(modifier);
+        change(&mut binds, &self.locked_binds);
+        binds
+    }
+
     fn binds(&self, modifier: Modifier) -> Binds {
         let mut binds = Binds::built_in(modifier);
         change(&mut binds, &self.binds);
@@ -283,6 +315,17 @@ fn change(binds: &mut Binds, changes: &HashMap<Chord, Bind>) {
             Bind::Remove => binds.remove(chord),
             Bind::Action(action) => binds.set(chord, action.clone()),
         }
+    }
+}
+
+fn only_commands<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<HashMap<Chord, Bind>, D::Error> {
+    let binds = HashMap::<Chord, Bind>::deserialize(deserializer)?;
+    let is_command = |bind: &Bind| matches!(bind, Bind::Action(Action::Spawn(_)));
+    match binds.values().all(is_command) {
+        true => Ok(binds),
+        false => Err(de::Error::custom("only `spawn` works while locked")),
     }
 }
 
@@ -443,6 +486,7 @@ mod tests {
             ("[outputs.A]\nscale = 0", "from 0.5 to 4.0"),
             ("[input.mouse]\nspeed = 2.0", "from -1.0 to 1.0"),
             ("nested_mod = \"hyper\"", "hyper"),
+            ("[locked_binds]\nq = \"close\"", "only `spawn`"),
             ("[modes.default]\nh = \"quit\"", "go into [binds]"),
             ("[modes.\"a b\"]\nh = \"quit\"", "single word"),
         ] {

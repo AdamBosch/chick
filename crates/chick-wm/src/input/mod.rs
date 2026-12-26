@@ -27,6 +27,8 @@ const PIXELS_PER_CLICK: f64 = 15.0;
 /// What a key does, if clients do not get it.
 enum Press {
     Action(Action),
+    /// Runs a command, even while the screen is locked, and maybe again.
+    Command(String, bool),
     /// Switches to another virtual terminal.
     Terminal(i32),
     /// Only in a window: adds an output, or removes it.
@@ -108,6 +110,10 @@ impl State {
                 Press::Terminal(number)
             } else if this.backend.is_nested() && all == [true; 3] && symbol == Some(Keysym::o) {
                 Press::Plug
+            } else if let Some(key) = symbol
+                && let Some(Action::Spawn(command)) = this.always_binds.get_own(modifiers, key)
+            {
+                Press::Command(command.clone(), binds::is_step(key))
             } else if let Some(action) =
                 symbol.and_then(|symbol| this.binds().get(modifiers, symbol))
                 && !this.is_locked()
@@ -125,6 +131,12 @@ impl State {
                     self.start_repeat(action.clone());
                 }
                 self.run_bind(action);
+            }
+            Some(Press::Command(command, repeats)) => {
+                if repeats {
+                    self.start_repeat(Action::Spawn(command.clone()));
+                }
+                self.start_shell(&command);
             }
             Some(Press::Terminal(number)) => self.backend.switch_terminal(number),
             Some(Press::Plug) => self.plug_output(),
@@ -154,7 +166,10 @@ impl State {
         let pause = Duration::from_secs(1) / u32::from(input.repeat_rate);
         let timer = Timer::from_duration(Duration::from_millis(input.repeat_delay.into()));
         let result = self.loop_handle.insert_source(timer, move |_, (), state| {
-            state.run_bind(action.clone());
+            match &action {
+                Action::Spawn(command) => state.start_shell(command),
+                action => state.run_bind(action.clone()),
+            }
             TimeoutAction::ToDuration(pause)
         });
         match result {

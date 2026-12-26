@@ -374,6 +374,9 @@ impl State {
                 });
             }
         }
+        for window in self.scratchpads.hidden() {
+            windows.push(self.describe_window(window));
+        }
         windows
     }
 

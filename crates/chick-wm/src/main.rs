@@ -9,6 +9,8 @@ mod layout;
 mod protocols;
 mod reload;
 mod render;
+mod rules;
+mod scratchpad;
 mod screen;
 mod state;
 

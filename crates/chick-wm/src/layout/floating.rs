@@ -102,6 +102,19 @@ impl<W: Clone + PartialEq> Workspace<W> {
         });
     }
 
+    /// Adds a floating window in the middle, and asks it to have this size.
+    pub fn insert_floating_as(&mut self, window: W, size: (i32, i32), area: Rect) {
+        self.insert_floating(window.clone(), size, area, area);
+        self.keep_float_size(&window);
+    }
+
+    /// Asks a floating window to have the size of its place, instead of any.
+    pub fn keep_float_size(&mut self, window: &W) {
+        if let Some(float) = self.float_mut(window) {
+            float.want(float.rect.w, float.rect.h);
+        }
+    }
+
     fn add_float(&mut self, float: Float<W>) {
         self.focused_float = Some(float.window.clone());
         self.floats.push(float);

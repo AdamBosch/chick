@@ -83,6 +83,10 @@ impl<W: Clone + PartialEq> Workspaces<W> {
         self.all.iter().map(|entry| &entry.workspace)
     }
 
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut Workspace<W>> {
+        self.all.get_mut(index).map(|entry| &mut entry.workspace)
+    }
+
     pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Workspace<W>> {
         self.all.iter_mut().map(|entry| &mut entry.workspace)
     }
