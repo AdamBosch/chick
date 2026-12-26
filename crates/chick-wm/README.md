@@ -169,34 +169,16 @@ exec env PATH="$PWD/target/release:$PATH" CHICK_LOG=debug chick-wm kitty 2> ~/ch
 `ctrl+alt+shift+q` quits, and `ctrl+alt+F1` goes back to the first terminal. If it hangs, neither works, because it handles the keys itself. Then end it through SSH, so save your work in the other session first.
 
 ### Logging in with SDDM
-Try it from a terminal first, as above. Then install the programs, and the entry for the login screen:
+Build everything, and install it in `/usr/local` with the entry for the login screen:
 
 ```bash
-sudo install -Dm755 -t /usr/local/bin target/release/chick-{wm,paper,sunset,idle,lock,notify,launch,bar,clip,shot,portal} target/release/chickctl
+cargo build --release --workspace
 ```
 ```bash
-sudo install -Dm644 -t /usr/local/share/wayland-sessions crates/chick-wm/session/chick.desktop
-```
-```bash
-sudo install -Dm644 -t /usr/local/lib/systemd/user crates/chick-wm/session/chick-session.target
+sudo ./install.sh
 ```
 
-So that programs can share the screen, install the files of `chick-portal` as well:
-
-```bash
-sudo install -Dm644 -t /usr/local/share/xdg-desktop-portal crates/chick-portal/data/chick-portals.conf
-```
-```bash
-sudo install -Dm644 -t /usr/local/share/xdg-desktop-portal/portals crates/chick-portal/data/chick.portal
-```
-```bash
-sudo install -Dm644 -t /usr/local/share/dbus-1/services crates/chick-portal/data/org.freedesktop.impl.portal.desktop.chick.service
-```
-```bash
-sudo install -Dm644 -t /usr/local/lib/systemd/user crates/chick-portal/data/chick-portal.service
-```
-
-"chick" is then in the list of sessions, next to Mango. Its messages go to `~/.local/share/sddm/wayland-session.log`. The first line has to be repeated after changing a program. To undo it, delete those files.
+"chick" is then in the list of sessions, next to Mango. Its messages go to `~/.local/share/sddm/wayland-session.log`. Run both again after changing a program. `sudo ./install.sh --remove` undoes it.
 
 `--session` runs what the config lists in `autostart`. In place of the `exec_once` lines for mango:
 
