@@ -204,6 +204,13 @@ impl Backend {
         }
     }
 
+    pub fn queue_redraw_of(&mut self, output: &Output) {
+        let mut heads = self.heads.iter_mut();
+        if let Some(head) = heads.find(|head| head.output == *output) {
+            head.dirty = true;
+        }
+    }
+
     fn crtc_of(&self, output: &Output) -> Option<crtc::Handle> {
         let mut heads = self.heads.iter();
         let head = heads.find(|head| head.output == *output)?;

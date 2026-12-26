@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and some things not at all: gamma control, and logging in through SDDM.
+**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
@@ -30,7 +30,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 7. ~~IPC server through `chick-ipc`, and live config reload~~ (done)
 8. ~~XWayland~~ (done)
 9. ~~Looks: rounded corners, blur, animations~~ (done)
-10. ~~Session entry for the login manager~~ (done, but not installed or tried with SDDM)
+10. ~~Session entry for the login manager~~ (done)
 
 ## Using it
 ```bash
@@ -148,6 +148,7 @@ Not there yet:
 - While something moves, each picture asks for the next one (`State::keep_moving`), so animations run at the speed of the output and stop by themselves. Dragging has none, so that it feels direct.
 - A window that grows is empty at its edge until it draws in its new size.
 - Blur only shows the wallpaper (layers `background` and `bottom`), not the windows below, like `blur_optimized` in mango. It is made again only when the wallpaper changes. Real blur would have to be calculated for every picture. Windows that say they are opaque have none, and neither do bars or menus.
+- In a window, the compositor around it draws the cursors that have a name. So a nested test cannot show whether the pointer moves smoothly on hardware: `Backend::draws` tells who draws it.
 - Shaders must not use `sin` for random numbers: on AMD it gives nothing useful for large inputs, and a part of the screen turned black.
 - The rounded corners are cut in `shaders/rounded.frag`, by the position on the output. Parts of a window that touch no corner are drawn as usual, and a fullscreen window can still go to the screen directly.
 

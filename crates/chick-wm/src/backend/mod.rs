@@ -51,6 +51,25 @@ impl Backend {
         }
     }
 
+    /// The same for one output.
+    pub fn queue_redraw_of(&mut self, output: &Output) {
+        match self {
+            // It shows all of them in one picture.
+            Self::Window(window) => window.queue_redraw(),
+            Self::Terminal(terminal) => terminal.queue_redraw_of(output),
+        }
+    }
+
+    /// Whether this cursor is part of the picture. In a window, the compositor around
+    /// it draws the ones that have a name.
+    pub fn draws(&self, cursor: &CursorImageStatus) -> bool {
+        match cursor {
+            CursorImageStatus::Hidden => false,
+            CursorImageStatus::Named(_) => !self.is_nested(),
+            CursorImageStatus::Surface(_) => true,
+        }
+    }
+
     pub fn set_title(&mut self, title: String) {
         if let Self::Window(window) = self {
             window.set_title(title);

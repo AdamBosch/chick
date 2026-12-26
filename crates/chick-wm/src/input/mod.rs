@@ -216,7 +216,8 @@ impl State {
         };
         // After an action, the focus can be on another window than the one below
         // the pointer. That lasts until the pointer really moves.
-        let moved = pointer.current_location() != location;
+        let before = pointer.current_location();
+        let moved = before != location;
         let event = MotionEvent {
             location,
             serial: SERIAL_COUNTER.next_serial(),
@@ -229,11 +230,13 @@ impl State {
         } else if moved && !pointer.is_grabbed() {
             self.hover(location);
         }
-        if matches!(
-            self.cursor,
-            smithay::input::pointer::CursorImageStatus::Surface(_)
-        ) {
-            self.backend.queue_redraw();
+        if moved && self.backend.draws(&self.cursor) {
+            for screen in &self.screens {
+                let near = |point: Point<f64, Logical>| near(screen.rect, point.into());
+                if near(before) || near(location) {
+                    self.backend.queue_redraw_of(&screen.output);
+                }
+            }
         }
     }
 
@@ -359,5 +362,25 @@ impl State {
         }
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+}
+
+/// Whether a cursor at this place can be seen on an output. Its picture also reaches
+/// beyond the place it points at.
+fn near(output: Rect, (x, y): (f64, f64)) -> bool {
+    const REACH: i32 = 256;
+    output.shrink(-REACH, -REACH).contains(x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursors_reach_over_the_edge() {
+        let output = Rect::new(1920, 0, 1920, 1080);
+        assert!(near(output, (2000.0, 500.0)));
+        assert!(near(output, (1900.0, 500.0)));
+        assert!(!near(output, (1000.0, 500.0)));
     }
 }
