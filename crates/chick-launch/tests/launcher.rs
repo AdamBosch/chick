@@ -160,6 +160,8 @@ impl Desktop {
     }
 
     fn spawn(&mut self, args: &[&str]) -> ChildStdin {
+        // What the last program still sent must not count for this one.
+        self.serve();
         self.screen = Screen::default();
         let mut program = self.command().args(args).spawn().unwrap();
         let stdin = program.stdin.take().unwrap();
@@ -328,6 +330,40 @@ fn accepts_other_text() {
     desktop.settle();
     desktop.press(&[ENTER]);
     assert_eq!(desktop.finish(), printed("ban"));
+}
+
+#[test]
+fn enter_waits_for_the_end_of_the_input() {
+    let mut desktop = Desktop::new("early").with_layer_shell();
+    let stdin = desktop.open(&["--dmenu"], "one\n");
+    desktop.press(&[B, A, ENTER]);
+    assert!(desktop.is_open());
+    drop(stdin);
+    assert_eq!(desktop.finish(), printed("ba"));
+
+    // What comes before the end counts.
+    let mut stdin = desktop.open(&["--dmenu", "--only-match"], "one\n");
+    desktop.press(&[B, A, ENTER]);
+    stdin.write_all(b"xba\nban\n").unwrap();
+    assert!(desktop.is_open());
+    drop(stdin);
+    assert_eq!(desktop.finish(), printed("ban"));
+
+    // Without a match there is still nothing to choose.
+    let stdin = desktop.open(&["--dmenu", "--only-match"], "one\n");
+    desktop.press(&[B, A, ENTER]);
+    drop(stdin);
+    assert!(desktop.is_open());
+    desktop.press(&[ESCAPE]);
+    assert_eq!(desktop.finish(), (Some(1), String::new()));
+
+    // Typing on takes the Enter back.
+    let stdin = desktop.open(&["--dmenu"], "one\n");
+    desktop.press(&[B, ENTER, A]);
+    drop(stdin);
+    assert!(desktop.is_open());
+    desktop.press(&[ENTER]);
+    assert_eq!(desktop.finish(), printed("ba"));
 }
 
 #[test]

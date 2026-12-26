@@ -73,6 +73,9 @@ struct Launcher {
     message: Option<String>,
     /// An application was chosen, and its activation token is on the way.
     starting: bool,
+    /// Enter was pressed, but nothing fits yet and more lines may follow.
+    /// Chooses at the end of the input, unless the user does something else.
+    waiting: bool,
     pointer: Option<(f64, f64)>,
     /// Lines that were scrolled, but not a whole one yet.
     scrolled: f64,
@@ -128,6 +131,13 @@ impl Launcher {
         }
     }
 
+    /// Ends the program without a choice.
+    fn cancel(&mut self, ui: &mut Ui<Self>) {
+        // The end of the input may still be handled after this.
+        self.waiting = false;
+        ui.exit();
+    }
+
     /// The input was edited.
     fn edited(&mut self) {
         self.menu.update();
@@ -142,7 +152,7 @@ impl Launcher {
         match key.keysym {
             // These end the program, so holding them down must not count twice.
             Keysym::Escape | Keysym::Return | Keysym::KP_Enter if repeated => return,
-            Keysym::Escape => return ui.exit(),
+            Keysym::Escape => return self.cancel(ui),
             Keysym::Return | Keysym::KP_Enter => {
                 return self.choose(ui, Cause::Key, key.modifiers.shift);
             }
@@ -170,7 +180,7 @@ impl Launcher {
                 self.edited();
             }
             _ if ctrl => match letter {
-                Some('c' | 'g') => return ui.exit(),
+                Some('c' | 'g') => return self.cancel(ui),
                 Some('p' | 'k') => menu.previous(),
                 Some('n' | 'j') => menu.next(),
                 Some('a') => menu.input.home(),
@@ -194,6 +204,7 @@ impl Launcher {
                 self.edited();
             }
         }
+        self.waiting = false;
         self.redraw(ui);
     }
 
@@ -219,10 +230,14 @@ impl Launcher {
             }
             Source::Lines(lines) => {
                 let selected = self.menu.selected().filter(|_| !typed);
+                // What was typed may still come.
+                self.waiting = lines.loading && !typed && selected.is_none();
+                if self.waiting {
+                    return;
+                }
                 self.answer = match selected {
                     Some(index) => Some(Answer::Line(index, lines.raw[index].clone())),
-                    // What was typed may still come.
-                    None if lines.only_match || (lines.loading && !typed) => return,
+                    None if lines.only_match => return,
                     None => Some(Answer::Typed(self.menu.input.text().into())),
                 };
                 ui.exit();
@@ -262,6 +277,7 @@ impl Launcher {
         let place = place.map(|index| visible.start + index);
         let place = place.filter(|place| visible.contains(place));
         if let Some(place) = place {
+            self.waiting = false;
             self.menu.select(place);
         }
         place.is_some()
@@ -275,16 +291,20 @@ impl Launcher {
         };
         let whole = self.scrolled.trunc();
         self.scrolled -= whole;
+        self.waiting = false;
         self.menu.scroll(whole as isize);
     }
 
     /// `None` is the end of the input.
-    fn add_lines(&mut self, new: Option<Vec<(Raw, Item)>>) {
+    fn add_lines(&mut self, ui: &mut Ui<Self>, new: Option<Vec<(Raw, Item)>>) {
         let Source::Lines(lines) = &mut self.source else {
             return;
         };
         let Some(new) = new else {
             lines.loading = false;
+            if self.waiting {
+                self.choose(ui, Cause::Key, false);
+            }
             return;
         };
         let (raw, items): (Vec<_>, Vec<_>) = new.into_iter().unzip();
@@ -307,7 +327,7 @@ impl App for Launcher {
     }
 
     fn closed(&mut self, ui: &mut Ui<Self>, _: SurfaceId) {
-        ui.exit();
+        self.cancel(ui);
     }
 
     fn pointer(&mut self, ui: &mut Ui<Self>, _: SurfaceId, event: PointerEvent) {
@@ -342,7 +362,7 @@ impl App for Launcher {
             KeyboardEvent::Press(key) => self.key(ui, &key, false),
             KeyboardEvent::Repeat(key) => self.key(ui, &key, true),
             // The user went elsewhere, or the session was locked.
-            KeyboardEvent::Leave => ui.exit(),
+            KeyboardEvent::Leave => self.cancel(ui),
             _ => {}
         }
     }
@@ -489,6 +509,7 @@ fn run(options: Options) -> Result<bool, Box<dyn Error>> {
             source,
             message: None,
             starting: false,
+            waiting: false,
             pointer: None,
             scrolled: 0.0,
             answer: None,
@@ -572,10 +593,11 @@ fn read_lines(ui: &Ui<Launcher>) -> Result<(), Box<dyn Error>> {
         .spawn(read)?;
     ui.loop_handle()
         .insert_source(lines, |event, (), state| {
-            state.app.add_lines(match event {
+            let group = match event {
                 Event::Msg(group) => Some(group),
                 Event::Closed => None,
-            });
+            };
+            state.app.add_lines(&mut state.ui, group);
             state.app.redraw(&mut state.ui);
         })
         .map_err(|error| error.error)?;

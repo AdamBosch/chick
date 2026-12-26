@@ -66,11 +66,12 @@ Without `terminal`, it uses `xdg-terminal-exec`, then `$TERMINAL`, then the firs
 - If an application cannot be started, the window stays open and says why.
 - Applications get no standard input or output, and a process group of their own. They are not put in a systemd scope.
 - `--dmenu` shows lines as they arrive, and prints them back byte for byte, also if they are not valid text.
+- If nothing fits when Enter is pressed and more lines may follow, the Enter is kept until the input ends, and then chooses. Any other action before that takes it back. Dropping it would lose the Enter of someone who types faster than the script.
 - The matching is our own, about 200 lines, to rank and highlight as described here.
 - Not covered: actions of desktop entries (such as "New private window"), entries that can only be started over D-Bus, pasting, and starting typed commands.
 
 ## Testing
-`tests/launcher.rs` runs the program against a fake compositor that types and clicks. It covers choosing, cancelling, typed text, slow input, starting applications with and without a token, their order after use, a program that is missing, a second run, losing the focus, and missing protocols.
+`tests/launcher.rs` runs the program against a fake compositor that types and clicks. It covers choosing, cancelling, typed text, slow input, Enter before the end of the input, starting applications with and without a token, their order after use, a program that is missing, a second run, losing the focus, and missing protocols.
 
 On 2026-12-26, seen in a headless mango with a virtual keyboard and pointer, and the user's 47 installed applications: icons (PNG, SVG and symbolic), highlighting, scales 1 and 1.5, clicks and the wheel, an entry with `Terminal=true` through a stand-in for the terminal, and activation tokens from mango. The first frame was ready about 30 ms after the start, and all icons after about 110 ms (release build). While idle it used no CPU, and about 14 MB of memory. 200,000 lines took 0.13 s of CPU time.
 
