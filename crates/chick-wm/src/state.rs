@@ -118,6 +118,8 @@ pub struct State {
     pub hovered: Option<Window>,
     /// The output the pointer was on when it last moved.
     pub pointer_output: Option<Output>,
+    /// What a device that tells places, not distances, told last.
+    pub pointed_at: Option<Point<f64, Logical>>,
     pub cursor: CursorImageStatus,
 }
 
@@ -180,6 +182,7 @@ impl State {
             drawn_at: Duration::ZERO,
             opening: Vec::new(),
             pointer_output: None,
+            pointed_at: None,
             seat_state,
             seat,
             pressed: Pressed::default(),

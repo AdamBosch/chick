@@ -1,6 +1,7 @@
 //! Keyboard and pointer.
 
 pub mod binds;
+mod constraint;
 pub mod drag;
 pub mod focus;
 pub mod pressed;
@@ -13,11 +14,12 @@ use smithay::backend::input::{
     KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
 };
 use smithay::input::keyboard::{FilterResult, Keysym};
-use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent};
+use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 
 use crate::input::binds::Binds;
+use crate::input::constraint::Movement;
 use crate::layout::{Mode, Rect, confine};
 use crate::state::State;
 use chick_ipc::Action;
@@ -48,7 +50,17 @@ impl State {
             InputEvent::Keyboard { event } => self.on_key::<B>(&event),
             InputEvent::PointerMotionAbsolute { event } => {
                 if let Some(position) = self.absolute_position::<B>(&event) {
-                    self.on_motion(position, event.time_msec());
+                    // Such devices only tell places, but games want distances.
+                    let last = self.pointed_at.replace(position).unwrap_or(position);
+                    self.move_pointer(Movement {
+                        event: RelativeMotionEvent {
+                            delta: position - last,
+                            delta_unaccel: position - last,
+                            utime: event.time(),
+                        },
+                        target: position,
+                        time: event.time_msec(),
+                    });
                 }
             }
             InputEvent::PointerMotion { event } => {
@@ -57,7 +69,15 @@ impl State {
                     let to = from + event.delta();
                     let screens: Vec<Rect> = self.screens.iter().map(|s| s.rect).collect();
                     let to = confine(&screens, from.into(), to.into());
-                    self.on_motion(to.into(), event.time_msec());
+                    self.move_pointer(Movement {
+                        event: RelativeMotionEvent {
+                            delta: event.delta(),
+                            delta_unaccel: event.delta_unaccel(),
+                            utime: event.time(),
+                        },
+                        target: to.into(),
+                        time: event.time_msec(),
+                    });
                 }
             }
             InputEvent::PointerButton { event } => self.on_button::<B>(&event),

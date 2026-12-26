@@ -150,6 +150,7 @@ fn run(config: Option<PathBuf>, session: bool, command: &[OsString]) -> Result<(
         let result = display.dispatch_clients(state).and_then(|_| {
             state.popups.cleanup();
             state.redraw();
+            state.follow_constraint();
             state.serve_captures();
             state.serve_ipc();
             display.flush_clients()

@@ -36,6 +36,8 @@ use smithay::wayland::foreign_toplevel_list::ForeignToplevelListState;
 use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
 use smithay::wayland::idle_notify::IdleNotifierState;
 use smithay::wayland::output::{OutputHandler, OutputManagerState};
+use smithay::wayland::pointer_constraints::PointerConstraintsState;
+use smithay::wayland::relative_pointer::RelativePointerManagerState;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::selection::data_device::{
     ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
@@ -97,6 +99,8 @@ impl Protocols {
         CursorShapeManagerState::new::<State>(display);
         ViewporterState::new::<State>(display);
         IdleInhibitManagerState::new::<State>(display);
+        PointerConstraintsState::new::<State>(display);
+        RelativePointerManagerState::new::<State>(display);
         let primary_selection = PrimarySelectionState::new::<State>(display);
         Self {
             compositor: CompositorState::new::<State>(display),

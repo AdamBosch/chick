@@ -108,6 +108,7 @@ Not there yet:
 - A fullscreen window hides all layers except `overlay`, and those that take the keyboard, because typing into something invisible is worse.
 - Layers with `on_demand` keyboard get it by a click, and lose it when a window gets the focus in any way.
 
+- Games can lock the pointer or keep it in their window (`input/constraint.rs`). They only get it while their window has both the pointer and the keyboard, so every binding that changes the focus frees the pointer. A game that does not ask for it can still lose the pointer to another output.
 - `ext-workspace` is in `protocols/workspaces.rs`, because Smithay has none. Empty workspaces are `hidden` unless they are shown, like in mango. There is one group for each output.
 
 - There is one list of workspaces for all outputs. Each belongs to an output (`[workspaces] outputs`), or stays where it was used last. An empty one without an output opens where the focus is. When an output is unplugged, its workspaces can be opened on another one, and they return with it.
@@ -235,6 +236,8 @@ env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY XDG_RUNTIME_DIR=/s
 Run `chick-wm` in it, press `ctrl+alt+shift+o` for a second output, take pictures with `grim`, and send input with the virtual keyboard and pointer protocols. mango swallows the first key of each new virtual keyboard, so send one that does nothing first.
 
 For `chick-lock`, `bwrap --unshare-user --uid 0 --gid 0 --dev-bind / / --bind PAMDIR /etc/pam.d --bind SHADOW /etc/shadow` with a `pam_unix` rule and an own shadow file gives a test password for `root`.
+
+On 2026-12-26, locking the pointer was tried this way with two outputs and small test programs: a Wayland lock, a Wayland confinement and an X11 grab all kept the pointer on the first output, the relative motion went on, and changing the workspace freed it. The user then confirmed on real hardware that a game keeps the pointer.
 
 ## Behaviour to match
 The user's current config is `~/.config/mango/config.conf`: 9 workspaces each tied to a monitor, tiling with a 0.55 master split, `SUPER`+`hjkl` focus, scratchpads, `us,se` layouts, 5 to 7 px gaps, radius 10, blur, short animations.
