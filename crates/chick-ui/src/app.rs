@@ -9,7 +9,7 @@ use smithay_client_toolkit::reexports::client::{ConnectError, Connection};
 use crate::canvas::Canvas;
 use crate::input::{KeyboardEvent, PointerEvent};
 use crate::output::Output;
-use crate::surface::SurfaceId;
+use crate::surface::{Role, SurfaceId};
 use crate::ui::Ui;
 
 /// A program that draws on the screen. Only [`draw`](App::draw) is required.
@@ -37,6 +37,14 @@ pub trait App: Sized + 'static {
     /// The compositor closed a surface, usually because its output is gone.
     /// Its ID is no longer valid. Not called after [`Ui::close`].
     fn closed(&mut self, ui: &mut Ui<Self>, surface: SurfaceId) {}
+
+    /// The session is locked now: nothing but the lock surfaces is visible.
+    /// See [`Ui::lock_session`].
+    fn locked(&mut self, ui: &mut Ui<Self>) {}
+
+    /// The compositor refused to lock the session, usually because another
+    /// program has locked it, or ended the lock by itself.
+    fn lock_ended(&mut self, ui: &mut Ui<Self>) {}
 
     fn pointer(&mut self, ui: &mut Ui<Self>, surface: SurfaceId, event: PointerEvent) {}
 
@@ -106,8 +114,17 @@ pub fn run<A: App, E: From<Error>>(init: impl FnOnce(&mut Ui<A>) -> Result<A, E>
     if let Some(error) = ui.failure {
         return Err(error.into());
     }
-    // Send what is still queued. The program is done, so failing is harmless.
-    let _ = connection.flush();
+    if ui.unlocked {
+        // Without waiting for an answer, the compositor may see the end of the
+        // program first and keep the session locked.
+        connection.roundtrip().map_err(|error| {
+            tracing::error!("the session may still be locked: {error}");
+            Error::Disconnected(calloop::Error::OtherError(error.into()))
+        })?;
+    } else {
+        // Send what is still queued. The program is done, so failing is harmless.
+        let _ = connection.flush();
+    }
     Ok(app)
 }
 
@@ -127,7 +144,14 @@ impl<A: App> State<A> {
             }
             let app = &mut self.app;
             if let Err(error) = surface.draw(shm, queue_handle, |canvas| app.draw(id, canvas)) {
-                failure = Some(error);
+                if let Role::Lock(_) = surface.role {
+                    // If a locker ends, there is no way left to unlock. The
+                    // compositor hides the output without a frame.
+                    tracing::error!("an output stays empty: {error}");
+                    surface.skip_frame();
+                } else {
+                    failure = Some(error);
+                }
             }
         }
         if let Some(error) = failure {

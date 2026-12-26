@@ -1,0 +1,4 @@
+#%PAM-1.0
+# Lets chick-lock check passwords, by the same rules as a login.
+# Install as /etc/pam.d/chick-lock.
+auth       include      login

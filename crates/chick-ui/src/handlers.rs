@@ -27,12 +27,17 @@ use smithay_client_toolkit::seat::keyboard::{
 use smithay_client_toolkit::seat::pointer::{self, CursorIcon, PointerHandler, ThemeSpec};
 use smithay_client_toolkit::seat::pointer::{PointerEventKind, ThemedPointer};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+use smithay_client_toolkit::session_lock::{
+    SessionLock, SessionLockHandler, SessionLockSurface, SessionLockSurfaceConfigure,
+};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
     LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
 };
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
+
+use zeroize::Zeroize;
 
 use crate::app::{App, State};
 use crate::input::{Key, KeyboardEvent, PointerEvent, PointerKind};
@@ -64,6 +69,13 @@ pub(crate) struct HeldKey {
     event: KeyEvent,
     /// Tells its timer apart from those of earlier keys.
     id: u64,
+}
+
+impl Drop for HeldKey {
+    fn drop(&mut self) {
+        // It may be part of a password.
+        self.event.utf8.zeroize();
+    }
 }
 
 impl Seat {
@@ -147,17 +159,19 @@ impl<A: App> State<A> {
     fn start_repeat(&mut self, keyboard: &WlKeyboard, event: KeyEvent) {
         self.ui.next_id += 1;
         let id = self.ui.next_id;
+        // From here on the text is cleared, also if the key does not repeat.
+        let held = HeldKey { event, id };
         let Some(seat) = self.seat_of_keyboard(keyboard) else {
             return;
         };
         // As in the default keymaps, everything else repeats.
-        if event.keysym.is_modifier_key() || seat.keyboard_focus.is_none() {
+        if held.event.keysym.is_modifier_key() || seat.keyboard_focus.is_none() {
             return;
         }
         let Some(speed) = seat.repeat else {
             return;
         };
-        seat.held = Some(HeldKey { event, id });
+        seat.held = Some(held);
 
         let keyboard = keyboard.clone();
         let timer = Timer::from_duration(speed.delay);
@@ -254,6 +268,31 @@ impl<A: App> LayerShellHandler for State<A> {
     }
 }
 
+impl<A: App> SessionLockHandler for State<A> {
+    fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        self.app.locked(&mut self.ui);
+    }
+
+    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        self.app.lock_ended(&mut self.ui);
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        lock_surface: SessionLockSurface,
+        configure: SessionLockSurfaceConfigure,
+        _: u32,
+    ) {
+        if let Some(id) = self.ui.find_surface(lock_surface.wl_surface())
+            && let Some(surface) = self.ui.surfaces.get_mut(&id)
+        {
+            surface.configure(configure.new_size);
+        }
+    }
+}
+
 impl<A: App> OutputHandler for State<A> {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.ui.outputs
@@ -289,7 +328,7 @@ impl<A: App> OutputHandler for State<A> {
         let on_output = |options: Option<OutputId>| options == Some(output.id);
         let surfaces = self.ui.surfaces.iter();
         let orphans: Vec<_> = surfaces
-            .filter(|(_, surface)| on_output(surface.options.output))
+            .filter(|(_, surface)| on_output(surface.output))
             .map(|(&id, _)| id)
             .collect();
         for id in orphans {

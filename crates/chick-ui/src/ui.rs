@@ -14,6 +14,7 @@ use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_vie
 use smithay_client_toolkit::registry::RegistryState;
 use smithay_client_toolkit::seat::SeatState;
 use smithay_client_toolkit::seat::pointer::CursorIcon;
+use smithay_client_toolkit::session_lock::{SessionLock, SessionLockState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::LayerShell;
 use smithay_client_toolkit::shm::Shm;
@@ -22,7 +23,7 @@ use crate::app::{App, Error, State};
 use crate::handlers::{NoEvents, ScaleListener, Seat};
 use crate::output::{self, Output, OutputId};
 use crate::scale::Scale;
-use crate::surface::{Fractional, LayerOptions, Margin, Surface, SurfaceId};
+use crate::surface::{Fractional, LayerOptions, Margin, Role, Surface, SurfaceId};
 
 /// The connection to the compositor, with the program's surfaces.
 pub struct Ui<A: App> {
@@ -39,6 +40,11 @@ pub struct Ui<A: App> {
     pub(crate) shm: Shm,
     layer_shell: Option<LayerShell>,
     fractional: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
+
+    lock_manager: SessionLockState,
+    /// Dropping it does not unlock.
+    pub(crate) lock: Option<SessionLock>,
+    pub(crate) unlocked: bool,
 
     pub(crate) surfaces: BTreeMap<SurfaceId, Surface>,
     pub(crate) next_id: u64,
@@ -68,6 +74,9 @@ impl<A: App> Ui<A> {
             shm,
             layer_shell: LayerShell::bind(&globals, qh).ok(),
             fractional: scale_manager.zip(viewporter),
+            lock_manager: SessionLockState::new(&globals, qh),
+            lock: None,
+            unlocked: false,
             surfaces: BTreeMap::new(),
             next_id: 0,
             exiting: false,
@@ -136,14 +145,7 @@ impl<A: App> Ui<A> {
         };
 
         let qh = &self.queue_handle;
-        let wl_surface = self.compositor.create_surface(qh);
-        let fractional = self.fractional.as_ref().map(|(manager, viewporter)| {
-            let listener = ScaleListener(wl_surface.clone());
-            Fractional {
-                scale: manager.get_fractional_scale(&wl_surface, qh, listener),
-                viewport: viewporter.get_viewport(&wl_surface, qh, NoEvents),
-            }
-        });
+        let (wl_surface, fractional) = self.new_wl_surface();
         if options.click_through {
             // A new region is empty.
             if let Ok(region) = Region::new(&self.compositor) {
@@ -173,11 +175,76 @@ impl<A: App> Ui<A> {
         layer.commit();
 
         let scale = self.first_scale(output.as_ref());
+        let place = options.output;
+        let role = Role::Layer { layer, options };
+        Some(self.add_surface(Surface::new(role, place, fractional, scale)))
+    }
+
+    /// Asks the compositor to hide the session and send input only to this
+    /// program. [`App::locked`] or [`App::lock_ended`] tells how it went.
+    ///
+    /// Give every output a [`lock_surface`](Self::lock_surface), also those
+    /// added later.
+    ///
+    /// The session stays locked until [`unlock_session`](Self::unlock_session),
+    /// also if this program ends or crashes. Without support for locking, the
+    /// program ends with [`Error::Unsupported`].
+    pub fn lock_session(&mut self) {
+        if self.lock.is_some() {
+            return;
+        }
+        match self.lock_manager.lock(&self.queue_handle) {
+            Ok(lock) => self.lock = Some(lock),
+            Err(_) => self.fail(Error::Unsupported("ext-session-lock-v1")),
+        }
+    }
+
+    /// Covers an output while the session is locked. An output can have only
+    /// one. Returns `None` if the output is gone, or without a lock.
+    pub fn lock_surface(&mut self, output: OutputId) -> Option<SurfaceId> {
+        let wl_output = self.wl_output(output)?;
+        let covered = |s: &Surface| matches!(s.role, Role::Lock(_)) && s.output == Some(output);
+        if self.surfaces.values().any(covered) {
+            tracing::warn!("this output already has a lock surface");
+            return None;
+        }
+        let lock = self.lock.clone()?;
+        let (wl_surface, fractional) = self.new_wl_surface();
+        // Unlike other surfaces, it must not be committed before the first frame.
+        let surface = lock.create_lock_surface(wl_surface, &wl_output, &self.queue_handle);
+        let scale = self.first_scale(Some(&wl_output));
+        let role = Role::Lock(surface);
+        Some(self.add_surface(Surface::new(role, Some(output), fractional, scale)))
+    }
+
+    /// Unlocks the session and ends the program. Does nothing unless the
+    /// session is locked by this program.
+    pub fn unlock_session(&mut self) {
+        if let Some(lock) = self.lock.as_ref().filter(|lock| lock.is_locked()) {
+            lock.unlock();
+            self.unlocked = true;
+            self.exiting = true;
+        }
+    }
+
+    fn new_wl_surface(&self) -> (WlSurface, Option<Fractional>) {
+        let qh = &self.queue_handle;
+        let wl_surface = self.compositor.create_surface(qh);
+        let fractional = self.fractional.as_ref().map(|(manager, viewporter)| {
+            let listener = ScaleListener(wl_surface.clone());
+            Fractional {
+                scale: manager.get_fractional_scale(&wl_surface, qh, listener),
+                viewport: viewporter.get_viewport(&wl_surface, qh, NoEvents),
+            }
+        });
+        (wl_surface, fractional)
+    }
+
+    fn add_surface(&mut self, surface: Surface) -> SurfaceId {
         let id = SurfaceId(self.next_id);
         self.next_id += 1;
-        let surface = Surface::new(layer, options, fractional, scale);
         self.surfaces.insert(id, surface);
-        Some(id)
+        id
     }
 
     /// The likely scale of a new surface, so that it need not be drawn twice.
@@ -209,13 +276,16 @@ impl<A: App> Ui<A> {
     }
 
     /// Asks for another size, with the same rules as [`LayerOptions::size`].
-    /// The surface is redrawn once the compositor agrees.
+    /// The surface is redrawn once the compositor agrees. Does nothing for
+    /// lock surfaces, which always cover their output.
     pub fn resize(&mut self, id: SurfaceId, size: (u32, u32)) {
-        if let Some(surface) = self.surfaces.get_mut(&id) {
-            surface.options.size = size;
-            let (width, height) = surface.options.valid_size(size);
-            surface.layer.set_size(width, height);
-            surface.layer.commit();
+        if let Some(surface) = self.surfaces.get_mut(&id)
+            && let Role::Layer { layer, options } = &mut surface.role
+        {
+            options.size = size;
+            let (width, height) = options.valid_size(size);
+            layer.set_size(width, height);
+            layer.commit();
         }
     }
 

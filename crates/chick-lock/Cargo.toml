@@ -11,3 +11,12 @@ workspace = true
 [dependencies]
 chick-common.workspace = true
 chick-ui.workspace = true
+jiff.workspace = true
+libc.workspace = true
+rustix.workspace = true
+serde.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

@@ -2,7 +2,7 @@
 
 Wayland client toolkit: surfaces, input and drawing.
 
-**Status:** usable (milestones 1 to 4 done, session lock not built)
+**Status:** usable (milestones 1 to 5 done)
 
 ## Goal
 The common base for everything that draws on screen: bar, wallpaper, lock, launcher, notifications, screenshot selection.
@@ -27,7 +27,7 @@ Keep it a thin toolkit. Do not build a general widget framework: add a widget on
 2. ~~Correct scaling~~ (done)
 3. ~~Shapes, images and text~~ (done, `examples/gallery.rs`)
 4. ~~Pointer and keyboard events, including key repeat and layout switching~~ (done, `examples/input.rs`)
-5. Session-lock surfaces (can wait for `chick-lock`)
+5. ~~Session-lock surfaces~~ (done, used by `chick-lock`)
 
 ## Done when
 The examples look sharp on both monitors, and idle programs use no CPU: redraw only when something changed.
@@ -43,10 +43,11 @@ cargo run -p chick-ui --example gallery
 - `App::draw` gets an empty canvas and draws everything. Call `ui.redraw(id)` when something changed. For animations, call `canvas.request_frame()` while drawing.
 - `Fonts::new` reads all installed fonts, so create it once. Keep `Text` while it stays the same.
 - Import `calloop`, `client` and `protocols` from `chick_ui`, so that the versions match.
-- `KeyboardEvent` has no `Debug`, to keep passwords out of logs. Its text is not cleared from memory, which `chick-lock` has to consider.
+- `KeyboardEvent` has no `Debug`, to keep passwords out of logs. The toolkit clears its own copy of the text. Programs that take passwords must clear `Key::text` themselves.
 - `click_through` is fixed when the surface is created. Of the other options, only the size can change later (`ui.resize`). Add more when a program needs them.
 
 ## Decisions
+- Session lock: `ui.lock_session()`, then `ui.lock_surface(output)` for every output, then `App::locked`. Only `ui.unlock_session()` unlocks, and it ends the program. If a lock surface cannot be drawn, that is logged and does not end the program, because then nothing could unlock.
 - Layer-shell is required once a program asks for a surface: `run` then returns `Error::Unsupported`. Without fractional scaling, whole scales are used. Without cursor-shape, the cursor theme is used.
 - Every frame is drawn in full. There is no damage tracking.
 - Decoding image files is left to the programs. Move it here when a second one needs it.

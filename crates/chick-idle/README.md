@@ -2,7 +2,7 @@
 
 Idle daemon. Replaces: hypridle, swayidle.
 
-**Status:** usable (milestones 1 to 4 done, real suspend not tried, `chick-lock` does not exist yet)
+**Status:** usable (milestones 1 to 4 done, real suspend and `chick-lock` not tried)
 
 ## Goal
 Run commands after inactivity, and lock before the machine sleeps.
@@ -53,7 +53,7 @@ timeout = 600
 on_timeout = "loginctl lock-session"
 ```
 
-- **Until `chick-lock` exists, set `lock = "swaylock -f"`.** Otherwise nothing locks the screen, and an error is logged.
+- The default needs `chick-lock` to be set up, see its README. Until then, set `lock = "swaylock -f"`. Otherwise nothing locks the screen, and an error is logged.
 - Commands are run by `sh`. An empty one does nothing.
 - A locker is ready when it writes a newline to `$READY_FD`, or when its command ends with success, as `swaylock -f` does. A locker that does neither (`swaylock` without `-f`) makes every sleep wait until logind gives up, after 5 seconds by default.
 - The `lock` command must not leave other programs running in the background. They could be taken for the locker, and then nothing locks until they end.

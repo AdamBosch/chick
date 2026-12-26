@@ -3,7 +3,6 @@
 mod color;
 mod remote;
 mod schedule;
-mod timer;
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -33,7 +32,7 @@ use rustix::fs::{MemfdFlags, memfd_create};
 use crate::color::Look;
 use crate::remote::{Control, Listener};
 use crate::schedule::Schedule;
-use crate::timer::WallTimer;
+use chick_common::timer::WallTimer;
 
 const USAGE: &str = "\
 Makes the screen warmer at night.

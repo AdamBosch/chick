@@ -26,6 +26,8 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # System calls without `unsafe`. Already in the tree through `calloop`.
 rustix = { version = "1.1.7", features = ["event", "fs", "pipe", "process", "time"] }
+# Types and constants of the C library. Only for the PAM binding in `chick-lock`.
+libc = "0.2.192"
 serde = { version = "1.0.230", features = ["derive"] }
 # Names the exact key in config errors, which `toml` alone does not.
 serde_path_to_error = "0.1.20"
@@ -45,6 +47,8 @@ wayland-protocols = { version = "0.32.13", features = ["server", "staging"] }
 wayland-protocols-wlr = { version = "0.3.12", features = ["server"] }
 wayland-server = "0.31.13"
 # D-Bus. Without the `tokio` feature it brings its own small runtime.
+# Clears passwords from memory in a way the compiler does not optimise away.
+zeroize = "1.9.2"
 zbus = { version = "6.9.0", default-features = false, features = ["default-rt", "proxy"] }
 
 [workspace.lints.rust]

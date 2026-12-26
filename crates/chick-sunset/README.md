@@ -52,7 +52,7 @@ temperature = 4000
 
 ## Decisions
 - It uses `chick-ui` for the connection, outputs and event loop, although it draws nothing.
-- The timer is a `timerfd` on the wall clock, which also fires after a suspend and when the clock is changed. `calloop` timers stand still during a suspend. The look is always worked out from the current time alone.
+- The timer (`WallTimer` in `chick-common`) is a `timerfd` on the wall clock, which also fires after a suspend and when the clock is changed. `calloop` timers stand still during a suspend. The look is always worked out from the current time alone.
 - It wakes at least once an hour, only to notice a new time zone.
 - `set` uses a datagram socket in `$XDG_RUNTIME_DIR/chick`, not `chick-ipc`, because only this program uses both ends. The socket also stops a second copy from starting. Signals, as in `chick-paper`, cannot carry a temperature.
 - `jiff` is used for time zones and daylight saving. In version 1.0, `Zoned` was renamed to `ZonedDateTime`.

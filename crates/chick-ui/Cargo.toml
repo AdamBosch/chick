@@ -15,3 +15,8 @@ smithay-client-toolkit.workspace = true
 thiserror.workspace = true
 tiny-skia.workspace = true
 tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+wayland-protocols.workspace = true
+wayland-server.workspace = true

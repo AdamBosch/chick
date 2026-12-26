@@ -13,7 +13,7 @@ Work in progress: the table below shows what is built. Each package has a README
 | 3 | [chick-paper](crates/chick-paper/README.md) | Wallpaper daemon | hyprpaper, swaybg | usable |
 | 4 | [chick-sunset](crates/chick-sunset/README.md) | Night light daemon | hyprsunset, gammastep | usable |
 | 5 | [chick-idle](crates/chick-idle/README.md) | Idle daemon | hypridle, swayidle | usable |
-| 6 | [chick-lock](crates/chick-lock/README.md) | Screen locker | hyprlock, swaylock | not started |
+| 6 | [chick-lock](crates/chick-lock/README.md) | Screen locker | hyprlock, swaylock | usable, not yet tried on a real session |
 | 7 | [chick-notify](crates/chick-notify/README.md) | Notification daemon | mako, dunst | not started |
 | 8 | [chick-launch](crates/chick-launch/README.md) | Application launcher and menu | fuzzel, wofi, rofi | not started |
 | 9 | [chick-bar](crates/chick-bar/README.md) | Status bar | waybar | not started |

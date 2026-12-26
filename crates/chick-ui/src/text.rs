@@ -11,6 +11,9 @@ use cosmic_text::{
 /// Height of a line, as a multiple of the font size.
 const LINE_HEIGHT: f32 = 1.3;
 
+/// The largest font size, in logical pixels.
+const MAX_SIZE: f32 = 1000.0;
+
 /// The installed fonts and a cache of drawn glyphs.
 ///
 /// Creating this reads all installed fonts, which is slow. Do it once, and only
@@ -67,11 +70,11 @@ impl Fonts {
     /// This takes time for long texts. Shorten those from other programs first.
     pub fn layout(&mut self, text: &str, style: &TextStyle) -> Text {
         let size = style.size.unwrap_or(self.font.size);
-        // Zero makes `cosmic-text` panic.
+        // Zero and absurdly large sizes make `cosmic-text` panic or hang.
         let size = if size.is_finite() {
-            size.max(1.0)
+            size.clamp(1.0, MAX_SIZE)
         } else {
-            self.font.size
+            theme::Font::default().size
         };
         let max_lines = style.max_lines.max(1);
 
@@ -269,5 +272,22 @@ mod tests {
             }
         }
         assert_eq!(fonts.layout("", &TextStyle::default()).width(), 0.0);
+    }
+
+    #[test]
+    fn survives_absurd_sizes() {
+        let mut fonts = Fonts::new(&theme::Font {
+            size: f32::INFINITY,
+            ..theme::Font::default()
+        });
+        for size in [None, Some(0.0), Some(-1.0), Some(1e30), Some(f32::NAN)] {
+            let style = TextStyle {
+                size,
+                max_width: Some(-10.0),
+                ..TextStyle::default()
+            };
+            let height = fonts.layout("text", &style).height();
+            assert!((0.0..=MAX_SIZE * LINE_HEIGHT).contains(&height), "{size:?}");
+        }
     }
 }

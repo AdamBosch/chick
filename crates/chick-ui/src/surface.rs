@@ -7,6 +7,7 @@ use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay_client_toolkit::seat::pointer::CursorIcon;
+use smithay_client_toolkit::session_lock::SessionLockSurface;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerSurface,
@@ -102,11 +103,20 @@ pub(crate) struct Fractional {
     pub viewport: WpViewport,
 }
 
+pub(crate) enum Role {
+    Layer {
+        layer: LayerSurface,
+        options: LayerOptions,
+    },
+    Lock(SessionLockSurface),
+}
+
 pub(crate) struct Surface {
-    // Before `layer`, because it must be destroyed before the surface.
+    // Before `role`, because it must be destroyed before the surface.
     pub fractional: Option<Fractional>,
-    pub layer: LayerSurface,
-    pub options: LayerOptions,
+    pub role: Role,
+    /// Where it was placed. `None` if the compositor chose.
+    pub output: Option<OutputId>,
     pub cursor: CursorIcon,
     scale: Scale,
     /// In logical pixels. `None` until the compositor allows drawing.
@@ -117,6 +127,8 @@ pub(crate) struct Surface {
     dirty: bool,
     /// A configure was acknowledged, which only counts after a commit.
     needs_commit: bool,
+    /// Without one, a commit is an error for lock surfaces.
+    has_frame: bool,
     /// The compositor has not shown the last frame yet.
     waiting: bool,
     buffers: Option<Buffers>,
@@ -131,28 +143,32 @@ impl Drop for Fractional {
 
 impl Surface {
     pub fn new(
-        layer: LayerSurface,
-        options: LayerOptions,
+        role: Role,
+        output: Option<OutputId>,
         fractional: Option<Fractional>,
         scale: Scale,
     ) -> Self {
         Self {
             fractional,
-            layer,
-            options,
+            role,
+            output,
             cursor: CursorIcon::Default,
             scale,
             size: None,
             drawn: None,
             dirty: false,
             needs_commit: false,
+            has_frame: false,
             waiting: false,
             buffers: None,
         }
     }
 
     pub fn wl_surface(&self) -> &WlSurface {
-        self.layer.wl_surface()
+        match &self.role {
+            Role::Layer { layer, .. } => layer.wl_surface(),
+            Role::Lock(lock) => lock.wl_surface(),
+        }
     }
 
     pub fn size(&self) -> Option<(u32, u32)> {
@@ -171,7 +187,10 @@ impl Surface {
     pub fn configure(&mut self, (width, height): (u32, u32)) {
         // Zero means the program may choose.
         let choose = |given: u32, wanted: u32| if given == 0 { wanted.max(1) } else { given };
-        let wanted = self.options.size;
+        let wanted = match &self.role {
+            Role::Layer { options, .. } => options.size,
+            Role::Lock(_) => (0, 0),
+        };
         self.size = Some((choose(width, wanted.0), choose(height, wanted.1)));
         self.needs_commit = true;
     }
@@ -193,9 +212,18 @@ impl Surface {
 
     /// Finishes a configure that did not lead to a new frame.
     pub fn commit_if_needed(&mut self) {
-        if std::mem::take(&mut self.needs_commit) {
-            self.layer.commit();
+        if std::mem::take(&mut self.needs_commit) && self.has_frame {
+            self.wl_surface().commit();
         }
+    }
+
+    /// Gives up on this frame, until the size, the scale or the program asks
+    /// for another.
+    pub fn skip_frame(&mut self) {
+        // A commit now would show the last frame at a size it does not have.
+        self.needs_commit = false;
+        self.drawn = self.size.map(|size| (size, self.scale));
+        self.dirty = false;
     }
 
     pub fn draw<A: App>(
@@ -232,7 +260,10 @@ impl Surface {
         self.dirty = canvas.wants_next_frame();
         self.waiting = true;
 
-        let wl_surface = self.layer.wl_surface();
+        let wl_surface = match &self.role {
+            Role::Layer { layer, .. } => layer.wl_surface(),
+            Role::Lock(lock) => lock.wl_surface(),
+        };
         match &self.fractional {
             Some(fractional) => fractional
                 .viewport
@@ -247,6 +278,7 @@ impl Surface {
         wl_surface.commit();
         self.drawn = Some(((width, height), self.scale));
         self.needs_commit = false;
+        self.has_frame = true;
         Ok(())
     }
 }

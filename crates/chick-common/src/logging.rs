@@ -19,6 +19,9 @@ pub fn init() {
     let started = tracing_subscriber::fmt()
         .with_max_level(level.unwrap_or(DEFAULT))
         .with_writer(io::stderr)
+        // It would report failed writes to stderr too, and panic when that fails.
+        // A program must not end because nobody reads its log.
+        .log_internal_errors(false)
         .with_ansi(io::stderr().is_terminal())
         .try_init()
         .is_ok();
