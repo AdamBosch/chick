@@ -14,6 +14,7 @@ mod render;
 mod rules;
 mod scratchpad;
 mod screen;
+mod session;
 mod shapes;
 mod state;
 mod xwayland;
@@ -33,12 +34,14 @@ const USAGE: &str = "\
 A Wayland compositor that tiles and scrolls. Runs in a window if there is a desktop
 already, and otherwise on the virtual terminal it is started from.
 
-Usage: chick-wm [--config FILE] [COMMAND...]
+Usage: chick-wm [--config FILE] [--session] [COMMAND...]
 
 Runs COMMAND once it is ready.
 
 Options:
   -c, --config FILE  Use this instead of ~/.config/chick/chick-wm.toml
+      --session      For login managers: also start the programs in `autostart`, and
+                     tell D-Bus and systemd about the desktop
   -h, --help         Show this help
   -V, --version      Show the version
 
@@ -48,6 +51,7 @@ Ctrl+Alt+Shift+Q always quits.";
 enum Arguments {
     Run {
         config: Option<PathBuf>,
+        session: bool,
         command: Vec<OsString>,
     },
     Help,
@@ -56,9 +60,13 @@ enum Arguments {
 
 fn main() -> ExitCode {
     let result = match parse_args(std::env::args_os().skip(1)) {
-        Ok(Arguments::Run { config, command }) => {
+        Ok(Arguments::Run {
+            config,
+            session,
+            command,
+        }) => {
             logging::init();
-            run(config, &command)
+            run(config, session, &command)
         }
         Ok(Arguments::Help) => {
             println!("{USAGE}");
@@ -82,12 +90,14 @@ fn main() -> ExitCode {
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, String> {
     let mut args = args.into_iter();
     let mut config = None;
+    let mut session = false;
     let mut command = Vec::new();
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-c" | "--config") => {
                 config = Some(args.next().ok_or("--config needs a file")?.into());
             }
+            Some("--session") => session = true,
             Some("-h" | "--help") => return Ok(Arguments::Help),
             Some("-V" | "--version") => return Ok(Arguments::Version),
             Some("--") => {
@@ -104,10 +114,14 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, Str
             }
         }
     }
-    Ok(Arguments::Run { config, command })
+    Ok(Arguments::Run {
+        config,
+        session,
+        command,
+    })
 }
 
-fn run(config: Option<PathBuf>, command: &[OsString]) -> Result<(), Box<dyn Error>> {
+fn run(config: Option<PathBuf>, session: bool, command: &[OsString]) -> Result<(), Box<dyn Error>> {
     let path = config;
     let (config, theme) = reload::load(path.as_ref())?;
 
@@ -120,6 +134,9 @@ fn run(config: Option<PathBuf>, command: &[OsString]) -> Result<(), Box<dyn Erro
     if state.config.xwayland {
         state.start_xwayland();
     }
+    if session {
+        state.begin_session();
+    }
     if let [program, arguments @ ..] = command {
         state.start(program, arguments);
     }
@@ -128,7 +145,7 @@ fn run(config: Option<PathBuf>, command: &[OsString]) -> Result<(), Box<dyn Erro
     state.redraw();
 
     let mut failure = None;
-    event_loop.run(None, &mut state, |state| {
+    let result = event_loop.run(None, &mut state, |state| {
         // Something happened. Handle what clients sent, then answer.
         let result = display.dispatch_clients(state).and_then(|_| {
             state.popups.cleanup();
@@ -141,7 +158,11 @@ fn run(config: Option<PathBuf>, command: &[OsString]) -> Result<(), Box<dyn Erro
             failure = Some(error);
             state.stop();
         }
-    })?;
+    });
+    if session {
+        state.end_session();
+    }
+    result?;
     failure.map_or(Ok(()), |error| Err(error.into()))
 }
 
@@ -159,13 +180,15 @@ mod tests {
             parse(&["-c", "a.toml", "foot", "-e", "--help"]),
             Ok(Arguments::Run {
                 config: Some("a.toml".into()),
+                session: false,
                 command: vec!["foot".into(), "-e".into(), "--help".into()],
             })
         );
         assert_eq!(
-            parse(&["--", "-odd"]),
+            parse(&["--session", "--", "-odd"]),
             Ok(Arguments::Run {
                 config: None,
+                session: true,
                 command: vec!["-odd".into()],
             })
         );

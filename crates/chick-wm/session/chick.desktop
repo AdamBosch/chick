@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=chick
+Comment=A self-made Wayland desktop
+Exec=chick-wm --session
+Type=Application
+DesktopNames=chick

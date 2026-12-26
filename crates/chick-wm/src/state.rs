@@ -194,6 +194,18 @@ impl State {
         self.signal.wakeup();
     }
 
+    /// What programs need to find this compositor.
+    pub fn environment(&self) -> Vec<(&'static str, OsString)> {
+        let mut all = vec![
+            ("WAYLAND_DISPLAY", self.socket.clone()),
+            ("XDG_SESSION_TYPE", "wayland".into()),
+            ("XDG_CURRENT_DESKTOP", "chick".into()),
+        ];
+        let display = self.x11.display;
+        all.extend(display.map(|number| ("DISPLAY", format!(":{number}").into())));
+        all
+    }
+
     /// Runs a program as a client of this compositor.
     pub fn start<S: AsRef<OsStr>>(&mut self, program: &OsStr, arguments: &[S]) {
         // Forget the ones that ended.
@@ -202,16 +214,9 @@ impl State {
         let mut command = Command::new(program);
         command
             .args(arguments)
-            .env("WAYLAND_DISPLAY", &self.socket)
-            .env("XDG_SESSION_TYPE", "wayland")
-            .env("XDG_CURRENT_DESKTOP", "chick")
             // This one can belong to another compositor.
             .env_remove("DISPLAY")
-            .envs(
-                self.x11
-                    .display
-                    .map(|number| ("DISPLAY", format!(":{number}"))),
-            )
+            .envs(self.environment())
             .stdin(Stdio::null())
             // Ctrl+C in a terminal this was started from should not end it.
             .process_group(0);

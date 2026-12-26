@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** in progress. Milestones 1 to 9 are done. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all, because a window has none.
+**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and some things not at all: gamma control, and logging in through SDDM.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
@@ -16,6 +16,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 - `screen.rs`: outputs, what is on them, and adding and removing them. `cursor.rs`: cursor themes, for `tty`
 - `protocols/`: the handlers Smithay calls, `input/`: keyboard, pointer and bindings. `input/drag.rs` moves and resizes windows with the mouse
 - `render.rs`: what is drawn, from front to back. `shapes.rs` and `shaders/`: rounded corners. `motion.rs`: animations. `blur.rs`: the blurred wallpaper
+- `session.rs`: logging in and out. The files for it are in `session/`
 - `state.rs`: everything together. `State::run` does an action, and `State::arrange` puts windows in place after any change
 - `xwayland.rs`: X11 programs. `ipc.rs`: the server for `chickctl`. `reload.rs`, `rules.rs`, `scratchpad.rs`: what they say
 
@@ -29,7 +30,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 7. ~~IPC server through `chick-ipc`, and live config reload~~ (done)
 8. ~~XWayland~~ (done)
 9. ~~Looks: rounded corners, blur, animations~~ (done)
-10. Session entry for the login manager
+10. ~~Session entry for the login manager~~ (done, but not installed or tried with SDDM)
 
 ## Using it
 ```bash
@@ -131,6 +132,10 @@ Not there yet:
 - A mode only has its own bindings and Escape, so a typing mistake cannot trap the user in it.
 - `ipc.rs` never waits. It drops clients that leave more than 1 MiB unread. Events are compared with the last ones sent before each wait, so nothing else has to announce changes.
 
+- `autostart` only runs with `--session`, so that trying the compositor in a window does not start everything twice.
+- `--session` runs `dbus-update-activation-environment` and `systemctl`, which every desktop with systemd has, instead of adding a D-Bus library. Without them it only warns. `chick-session.target` starts the user services that wait for a desktop, as mango does.
+- Until `chick-portal` exists, `xdg-desktop-portal-wlr` can share the screen, because it knows `ext-image-copy-capture`. `chick-portals.conf` says so. Not tried yet.
+
 - A window in a scratchpad is on no workspace while it is hidden (`State::scratchpads`). When shown, it is a normal floating window, on whatever workspace has the focus.
 - Rules only look at a window when it opens, so a title that changes later does nothing. Patterns only know `*`, which needs no library.
 
@@ -164,6 +169,31 @@ exec env PATH="$PWD/target/release:$PATH" CHICK_LOG=debug chick-wm kitty 2> ~/ch
 
 `ctrl+alt+shift+q` quits, and `ctrl+alt+F1` goes back to the first terminal. If it hangs, neither works, because it handles the keys itself. Then end it through SSH, so save your work in the other session first.
 
+### Logging in with SDDM
+Try it from a terminal first, as above. Then install the programs, and the entry for the login screen:
+
+```bash
+sudo install -Dm755 -t /usr/local/bin target/release/chick-{wm,paper,sunset,idle,lock,notify,launch,bar,clip,shot}
+```
+```bash
+sudo install -Dm644 -t /usr/local/share/wayland-sessions crates/chick-wm/session/chick.desktop
+```
+```bash
+sudo install -Dm644 -t /usr/local/lib/systemd/user crates/chick-wm/session/chick-session.target
+```
+```bash
+sudo install -Dm644 -t /usr/local/share/xdg-desktop-portal crates/chick-wm/session/chick-portals.conf
+```
+
+"chick" is then in the list of sessions, next to Mango. Its messages go to `~/.local/share/sddm/wayland-session.log`. The first line has to be repeated after changing a program. To undo it, delete those files.
+
+`--session` runs what the config lists in `autostart`. In place of the `exec_once` lines for mango:
+
+```toml
+autostart = ["chick-paper", "chick-bar", "chick-notify", "chick-idle", "chick-sunset", "firefox"]
+```
+
+### Settings
 Outputs, mice and touchpads have settings. These match the mango config, for `~/.config/chick/chick-wm.toml`:
 
 ```toml
@@ -193,9 +223,13 @@ What to check on hardware after changing this backend:
 3. `ctrl+alt+F1` and back, a few times, also with a video playing
 4. Unplugging HDMI and plugging it in again, also while another terminal is shown
 5. Closing the lid or suspending, and waking up
-6. Quitting, which should log out of the terminal
+6. Quitting, which should log out of the terminal, or go back to SDDM
 7. `chick-sunset`, also after switching terminals and after unplugging a monitor. Its colours should be gone when it ends.
 8. `chick-lock` (set it up first, see its README), with another terminal logged in to be safe. Also: switch terminals and back, unplug a monitor, suspend with `chick-idle` running.
+9. Animations and blur: smooth on both monitors, also at different refresh rates, and no use of the CPU afterwards
+10. An X11 program, such as Steam, on both monitors
+11. Sharing the screen in a browser
+12. Changing a mode, position, scale or mouse setting in the config, and then `mod+shift+r`
 
 ## Testing it without touching the live session
 Start a second, headless mango with its own `XDG_RUNTIME_DIR` and without `DBUS_SESSION_BUS_ADDRESS` (otherwise it changes the environment of the user's systemd session):

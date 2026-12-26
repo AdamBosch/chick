@@ -20,6 +20,8 @@ pub struct Config {
     pub nested_mod: Modifier,
     /// Whether X11 programs work, if Xwayland is installed.
     pub xwayland: bool,
+    /// Commands to run after logging in, so only with `--session`.
+    pub autostart: Vec<String>,
     pub input: Input,
     pub layout: Layout,
     pub animations: Animations,
@@ -247,6 +249,7 @@ impl Default for Config {
             modifier: Modifier::Super,
             nested_mod: Modifier::Alt,
             xwayland: true,
+            autostart: Vec::new(),
             input: Input::default(),
             layout: Layout::default(),
             animations: Animations::default(),

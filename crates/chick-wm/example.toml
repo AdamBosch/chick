@@ -6,6 +6,9 @@ mod = "super"      # what `mod` means below: super, alt, ctrl or shift
 nested_mod = "alt" # the same, when running in a window
 xwayland = true    # lets X11 programs work, if Xwayland is installed
 
+# Commands to run after logging in. Not when started by hand, without --session.
+autostart = [] # such as ["chick-paper", "chick-bar", "chick-idle"]
+
 [input]
 keyboard_layout = ""  # such as "us,se"
 keyboard_variant = ""
