@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -463,6 +464,73 @@ fn reloads_the_config() {
     desktop.signal(Signal::TERM);
     let (success, text) = desktop.finish();
     assert!(success && text.contains("nonsense"), "{text}");
+}
+
+/// Takes a connection as `chick-wm` does, and sends the first layout.
+fn accept_ipc(listener: &UnixListener) -> UnixStream {
+    let (mut stream, _) = listener.accept().unwrap();
+    let hello = b"{\"protocol\":1,\"version\":\"test\"}\n";
+    stream.write_all(hello).unwrap();
+    let mut request = String::new();
+    let mut reader = BufReader::new(&stream);
+    reader.read_line(&mut request).unwrap();
+    assert_eq!(request.trim(), r#"{"subscribe":["keyboard_layout"]}"#);
+    // In one piece, so that the event is read together with the reply.
+    let done = "{\"ok\":\"done\"}\n".to_owned() + &layout("us", "English (US)");
+    stream.write_all(done.as_bytes()).unwrap();
+    stream
+}
+
+fn layout(code: &str, name: &str) -> String {
+    format!("{{\"keyboard_layout\":{{\"code\":\"{code}\",\"name\":\"{name}\"}}}}\n")
+}
+
+#[test]
+fn shows_the_keyboard_language() {
+    let mut desktop = Desktop::new("language").with_layer_shell();
+    desktop.plug_in();
+    fs::create_dir(desktop.directory.join("chick")).unwrap();
+    let path = desktop.directory.join("chick/wayland-test.sock");
+    let listener = UnixListener::bind(path).unwrap();
+    let (sender, accepted) = channel();
+    std::thread::spawn(move || while sender.send(accept_ipc(&listener)).is_ok() {});
+    desktop.start(&EMPTY.replace("left = []", "left = ['language']"));
+    let mut wm = accepted.recv_timeout(Duration::from_secs(10)).unwrap();
+    desktop.settle();
+
+    desktop.hover(FIRST);
+    desktop.wait_until("tooltip", |screen| screen.tooltip().is_some());
+    desktop.leave();
+
+    let frames = desktop.screen.frames();
+    wm.write_all(layout("us", "English (US)").as_bytes())
+        .unwrap();
+    desktop.settle();
+    assert_eq!(desktop.screen.frames(), frames, "nothing changed");
+    wm.write_all(layout("se", "Swedish").as_bytes()).unwrap();
+    desktop.wait_until("change", |screen| screen.frames() > frames);
+
+    // Starting over closes the old connection.
+    desktop.signal(Signal::HUP);
+    desktop.settle();
+    wm.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    assert_eq!(wm.read(&mut [0]).unwrap(), 0);
+    let wm = accepted.recv_timeout(Duration::from_secs(10)).unwrap();
+    desktop.settle();
+    desktop.hover(FIRST);
+    desktop.wait_until("tooltip", |screen| screen.tooltip().is_some());
+    desktop.leave();
+
+    // Without a connection, it is hidden rather than wrong.
+    drop(wm);
+    desktop.settle();
+    desktop.hover(FIRST);
+    desktop.settle();
+    desktop.settle();
+    assert!(desktop.screen.tooltip().is_none());
+    desktop.signal(Signal::TERM);
+    let (success, text) = desktop.finish();
+    assert!(success, "{text}");
 }
 
 #[test]

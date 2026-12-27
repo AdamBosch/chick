@@ -2,13 +2,13 @@
 
 Status bar. Replaces: waybar.
 
-**Status:** usable (milestones 1 to 5 done), the keyboard layout module is missing
+**Status:** usable (all milestones done)
 
 ## Goal
 A bar on each output, made of modules.
 
 ## Protocols and services
-`wlr-layer-shell-unstable-v1`, `ext-workspace-v1`, UPower, BlueZ, iwd, MPRIS, StatusNotifierItem and `com.canonical.dbusmenu` over D-Bus, and the PulseAudio interface of PipeWire
+`wlr-layer-shell-unstable-v1`, `ext-workspace-v1`, `chick-ipc`, UPower, BlueZ, iwd, MPRIS, StatusNotifierItem and `com.canonical.dbusmenu` over D-Bus, and the PulseAudio interface of PipeWire
 
 ## Modules
 | Name | Shows | Mouse |
@@ -16,6 +16,7 @@ A bar on each output, made of modules.
 | `workspaces` | those of the output that are not hidden | click switches |
 | `clock` | time, calendar as tooltip | click shows the date too |
 | `battery` | charge, time left as tooltip | |
+| `language` | the keyboard layout, such as `US`, its full name as tooltip. Only with `chick-wm` | |
 | `volume`, `microphone` | the default device | click mutes, wheel changes |
 | `network` | cable or Wi-Fi, details as tooltip | `on_click` |
 | `bluetooth` | on, off or connected, devices as tooltip | `on_click` |
@@ -32,7 +33,7 @@ A module without its service or device is hidden.
 3. ~~Battery and `custom` (run a script, read waybar-style JSON)~~ (done)
 4. ~~Volume, microphone, network, bluetooth, media player~~ (done)
 5. ~~Tray (StatusNotifierItem) and menus~~ (done)
-6. Keyboard layout through `chick-ipc`, hidden on other compositors. On mango, a `custom` module does it, see `example.toml`.
+6. ~~Keyboard layout through `chick-ipc`, hidden on other compositors~~ (done). On mango, a `custom` module does it, see `example.toml`.
 
 ## Watch out for
 - Prefer events over polling. One slow module must never freeze the bar.
@@ -63,7 +64,8 @@ window_gap = 2           # to the windows
 gap = 6                  # between boxes
 padding = 12             # inside the boxes
 
-left = ["workspaces"]    # modules in a list of their own share a box: [["clock", "battery"]]
+left = ["workspaces", "language"]
+                         # modules in a list of their own share a box: [["clock", "battery"]]
 center = ["media"]
 right = ["volume", "microphone", "battery", "tray", "clock", "bluetooth", "network", "power"]
 
@@ -74,6 +76,9 @@ other_format = "%a, %d %b, %H:%M"
 [battery]                # percent
 warning = 30
 critical = 15
+
+[language.names]         # what to show for a layout, instead of its code
+# us = "EN"
 
 [volume]                 # also [microphone]
 step = 2                 # percent for each step of the wheel, negative turns it around
@@ -109,6 +114,8 @@ The classes `muted`, `accent`, `warning` and `critical` change the colours. `tex
 ## Decisions
 - A module implements `Module` (`src/modules/mod.rs`): what it shows, its tooltip, and what the mouse does. It gets events through its `Slot`, and after each one the bar compares what all modules show and draws only if that changed.
 - Each D-Bus service has a thread and a connection of its own (`bus.rs`). Any signal of the service makes it read the whole state again, which is simpler than following each change. Only UPower may be started by asking for it.
+- `language` connects to `chick-wm` on a thread, because that may block. Then the socket is in the event loop, so a reload closes it and no thread is left. If `chick-wm` ends the connection, the module hides until the bar is reloaded.
+- `language` shows the code of the layout, because `chick-wm` knows no language. Codes are mostly countries, so `us` gives `US`, and `[language.names]` can change that.
 - `libpulse-binding` is used for the volume. The `pipewire` crate would need far more code to find and set volumes, and clang to build.
 - iwd tells when the signal strength passes one of four limits, so nothing is polled. Only one program can ask for that at a time. With other Wi-Fi services, such as NetworkManager, there is no network name or strength.
 - Scripts run in process groups of their own, which end with the bar. One that fails runs again within 30 seconds, for example when there is no network yet after login.
@@ -124,13 +131,15 @@ The classes `muted`, `accent`, `warning` and `critical` change the colours. `tex
 - "Log out" runs `chickctl dispatch quit`. On other compositors it falls back to `loginctl terminate-session`, but after that SDDM 0.21 shows no login screen: its helper is killed with exit code 1, which it takes for a failed login. There, set `on_click` in `[power]` to a menu that quits the compositor.
 
 ## Testing
-`tests/bar.rs` runs the program against a fake compositor on a D-Bus of its own. It needs `dbus-daemon`. It covers outputs that come and go, drawing only on changes, workspaces, scripts, clicks, tooltips, reloading, services that start and stop (a player and a battery), tray icons with their clicks and menus, sharing the tray with another bar and taking over from it, and missing protocols.
+`tests/bar.rs` runs the program against a fake compositor on a D-Bus of its own. It needs `dbus-daemon`, and `runs_scripts` needs an `sh` whose `echo` keeps `\n` as it is, such as bash (not dash, as on Debian and Ubuntu). It covers outputs that come and go, drawing only on changes, workspaces, scripts, clicks, tooltips, reloading, services that start and stop (a player and a battery), the keyboard layout from a fake `chick-wm`, tray icons with their clicks and menus, sharing the tray with another bar and taking over from it, and missing protocols.
 
 On 2026-12-26, seen in a headless mango with a virtual pointer: scales 1 and 1.5, both positions, hotplug, tooltips, the user's weather script, and with a PipeWire of its own the wheel, muting, and the sound server going away and coming back. Five reloads left no threads or files open. While idle it did not wake up once in 10 seconds, and used about 18 MB of memory.
 
 The tray was seen on the same day in a headless mango at scale 1, on a D-Bus of its own, with two `libayatana-appindicator` programs, a virtual pointer and a virtual keyboard: icons, tooltip, menus, a check mark that changes, a submenu with 60 entries, scrolling, arrow keys, Escape, and clicks next to the menu. A second waybar on that bus could join, take over and hand back the list, and all icons stayed. Idle with two icons, it did not wake up in 10 seconds and used about 17 MB. Five reloads left no threads or files open.
 
-On the same day, for a few seconds next to waybar on the live session with two monitors: it showed the same workspaces, layout, weather, track, volume, battery, time and Wi-Fi.
+On 2026-12-27, `language` was seen with the real `chick-wm`, nested in a window on Xvfb with `us,se`: it followed `chickctl dispatch keyboard-layout next`, was right again after three reloads, which left no threads or files open, and did not wake up in 3 seconds. Not tried: switching with a real keyboard.
+
+On 2026-12-26, for a few seconds next to waybar on the live session with two monitors: it showed the same workspaces, layout, weather, track, volume, battery, time and Wi-Fi.
 
 A second PipeWire with WirePlumber is not isolated: it sets the volumes of the real sound card. Test with a null sink and without WirePlumber.
 

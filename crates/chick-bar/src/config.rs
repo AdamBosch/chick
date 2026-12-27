@@ -30,6 +30,7 @@ pub struct Config {
 
     pub clock: Clock,
     pub battery: Battery,
+    pub language: Language,
     pub volume: Volume,
     pub microphone: Volume,
     pub network: Command,
@@ -71,6 +72,15 @@ pub struct Clock {
 pub struct Battery {
     pub warning: u8,
     pub critical: u8,
+}
+
+/// Of the keyboard.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Language {
+    /// What to show for a layout, such as `EN` for `us`. The others show their
+    /// code.
+    pub names: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -149,7 +159,7 @@ impl Default for Config {
             window_gap: 2,
             gap: 6,
             padding: 12,
-            left: entries(&["workspaces"]),
+            left: entries(&["workspaces", "language"]),
             center: entries(&["media"]),
             right: entries(&[
                 "volume",
@@ -163,6 +173,7 @@ impl Default for Config {
             ]),
             clock: Clock::default(),
             battery: Battery::default(),
+            language: Language::default(),
             volume: Volume::default(),
             microphone: Volume::default(),
             network: Command::default(),
@@ -242,10 +253,11 @@ impl Position {
 }
 
 /// The modules there are. `custom/NAME` is for the ones users make.
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 11] = [
     "workspaces",
     "clock",
     "battery",
+    "language",
     "volume",
     "microphone",
     "network",
