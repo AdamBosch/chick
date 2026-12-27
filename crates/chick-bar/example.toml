@@ -1,6 +1,6 @@
 # Matches the waybar config `config-mango`. Copy it to ~/.config/chick/chick-bar.toml.
 
-left = ["workspaces", ["custom/language", "custom/layout"], "custom/weather"]
+left = ["workspaces", ["language", "custom/language", "custom/layout"], "custom/weather"]
 center = ["media"]
 right = ["volume", "microphone", "battery", "tray", "clock", "network", "power"]
 
@@ -9,6 +9,10 @@ players = ["spotify"]
 
 [tray]
 show_passive = true
+
+# In chick-wm. Hidden in mango, where `custom.language` takes its place.
+[language.names]
+us = "EN"
 
 # Both of these hear about changes from mango, instead of asking every second.
 [custom.language]

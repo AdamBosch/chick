@@ -5,6 +5,7 @@ mod battery;
 mod bluetooth;
 mod clock;
 mod custom;
+mod language;
 mod media;
 mod network;
 mod tray;
@@ -203,6 +204,10 @@ pub fn start(
         "workspaces" => Box::new(workspaces::Workspaces::start(ui)?),
         "clock" => Box::new(clock::Clock::start(slot(index, ui), &config.clock)?),
         "battery" => Box::new(battery::Battery::start(slot(index, ui), &config.battery)?),
+        "language" => Box::new(language::Language::start(
+            slot(index, ui),
+            &config.language,
+        )?),
         "volume" => {
             let (slot, kind) = (slot(index, ui), audio::Kind::Output);
             Box::new(audio::Audio::start(slot, kind, &config.volume)?)

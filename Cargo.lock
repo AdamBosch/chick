@@ -327,6 +327,7 @@ name = "chick-bar"
 version = "0.1.0"
 dependencies = [
  "chick-common",
+ "chick-ipc",
  "chick-ui",
  "futures-core",
  "image",
