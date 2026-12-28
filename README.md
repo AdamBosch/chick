@@ -18,7 +18,7 @@ A self-made Wayland desktop in Rust: a window manager and the programs around it
 
 This runs the desktop in a window on the one you have now. It installs nothing outside this folder, apart from the build tools.
 
-**1. Install what it needs.** You need Linux, a current stable [Rust](https://rustup.rs), and these libraries:
+**1. Install what it needs.** You need Linux with glibc 2.36 or newer, a current stable [Rust](https://rustup.rs), and these libraries:
 
 Arch:
 

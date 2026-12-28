@@ -58,7 +58,7 @@ On 2026-12-26, seen in a headless mango with an output at scale 1 beside one at 
 
 mango gives pictures of windows at scale 1 and without transparency, also on an output with a higher scale.
 
-On 2026-12-28, with a fake compositor and an output of 3840x2160 on 4 cores, `--output` to a file took 69 ms, and 250 ms before the work was divided among threads. A part of the 69 ms is the fake compositor writing the picture. Not yet seen in a real compositor since that change.
+On 2026-12-28, seen in `chick-wm` in a headless sway on 4 cores: a picture of 3840x2160 took 0.1 seconds, and 0.16 before the work was divided among threads and the PNG encoder only used one filter.
 
 `tests/shot.rs` runs the program against a fake compositor. Only tested there: Escape, `--pointer`, windows with transparency, sizes that change during a capture, and a compositor that does not answer.
 

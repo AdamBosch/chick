@@ -212,9 +212,9 @@ impl Picture {
     /// Encodes it, without alpha if nothing is see-through.
     pub fn png(&self) -> Result<Vec<u8>, ImageError> {
         let mut png = Vec::new();
-        // Better compression takes seconds for large screens.
-        let encoder =
-            PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive);
+        // Better compression takes seconds for large screens. Trying all filters makes
+        // a whole screenshot take twice as long, for files that are about 10% smaller.
+        let encoder = PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Up);
         let pixels = self.pixels.as_chunks::<4>().0;
         if pixels.iter().all(|pixel| pixel[3] == 255) {
             let opaque: Vec<u8> = pixels.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
