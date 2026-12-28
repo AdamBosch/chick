@@ -39,7 +39,7 @@ impl Bluetooth {
         Ok(Self {
             config: config.clone(),
             state: None,
-            _watcher: bus::watch(Bus::System, SERVICE, signals, states, read)?,
+            _watcher: bus::watch(&slot.bus, Bus::System, SERVICE, signals, states, read)?,
         })
     }
 }

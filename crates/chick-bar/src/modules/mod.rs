@@ -26,6 +26,7 @@ use chick_ui::client::protocol::wl_output::WlOutput;
 use chick_ui::icon::Picture;
 use chick_ui::{Span, State, Ui};
 
+use crate::bus::Worker;
 use crate::config::Config;
 use crate::dbusmenu::Entry;
 use crate::{Bar, menu};
@@ -115,6 +116,8 @@ pub fn plain(text: impl Into<String>) -> Vec<Span> {
 pub struct Slot<M> {
     index: usize,
     events: LoopHandle<'static, State<Bar>>,
+    /// For the modules that follow a D-Bus service.
+    pub bus: Rc<Worker>,
     module: PhantomData<fn(M)>,
 }
 
@@ -188,41 +191,49 @@ pub fn start(
     index: usize,
     config: &Config,
     ui: &Ui<Bar>,
+    bus: &Rc<Worker>,
 ) -> io::Result<Box<dyn Module>> {
-    fn slot<M>(index: usize, ui: &Ui<Bar>) -> Slot<M> {
+    fn slot<M>(index: usize, ui: &Ui<Bar>, bus: &Rc<Worker>) -> Slot<M> {
         Slot {
             index,
             events: ui.loop_handle().clone(),
+            bus: bus.clone(),
             module: PhantomData,
         }
     }
     let custom = |config: &crate::config::Custom| -> io::Result<Box<dyn Module>> {
-        let module = custom::Custom::start(slot(index, ui), config.clone())?;
+        let module = custom::Custom::start(slot(index, ui, bus), config.clone())?;
         Ok(Box::new(module))
     };
     Ok(match name {
         "workspaces" => Box::new(workspaces::Workspaces::start(ui)?),
-        "clock" => Box::new(clock::Clock::start(slot(index, ui), &config.clock)?),
-        "battery" => Box::new(battery::Battery::start(slot(index, ui), &config.battery)?),
+        "clock" => Box::new(clock::Clock::start(slot(index, ui, bus), &config.clock)?),
+        "battery" => Box::new(battery::Battery::start(
+            slot(index, ui, bus),
+            &config.battery,
+        )?),
         "language" => Box::new(language::Language::start(
-            slot(index, ui),
+            slot(index, ui, bus),
             &config.language,
         )?),
         "volume" => {
-            let (slot, kind) = (slot(index, ui), audio::Kind::Output);
+            let (slot, kind) = (slot(index, ui, bus), audio::Kind::Output);
             Box::new(audio::Audio::start(slot, kind, &config.volume)?)
         }
         "microphone" => {
-            let (slot, kind) = (slot(index, ui), audio::Kind::Input);
+            let (slot, kind) = (slot(index, ui, bus), audio::Kind::Input);
             Box::new(audio::Audio::start(slot, kind, &config.microphone)?)
         }
-        "network" => Box::new(network::Network::start(slot(index, ui), &config.network)?),
+        "network" => Box::new(network::Network::start(
+            slot(index, ui, bus),
+            &config.network,
+        )?),
         "bluetooth" => {
-            let slot = slot(index, ui);
+            let slot = slot(index, ui, bus);
             Box::new(bluetooth::Bluetooth::start(slot, &config.bluetooth)?)
         }
-        "media" => Box::new(media::Media::start(slot(index, ui), &config.media)?),
-        "tray" => Box::new(tray::Tray::start(slot(index, ui), &config.tray)?),
+        "media" => Box::new(media::Media::start(slot(index, ui, bus), &config.media)?),
+        "tray" => Box::new(tray::Tray::start(slot(index, ui, bus), &config.tray)?),
         "power" => custom(&config.power)?,
         _ => {
             let table = name

@@ -46,6 +46,8 @@ pub struct Menu {
 struct Row {
     kind: Kind,
     text: Option<Text>,
+    /// What stands before and after the label.
+    signs: [Option<Text>; 2],
     y: f32,
     height: f32,
 }
@@ -289,16 +291,11 @@ impl Menu {
                 _ => theme.colors.muted,
             };
             let start = inside.x + SIDE;
-            let (before, after) = row.kind.signs();
-            let mut sign = |sign: &str, x: f32| {
-                let sign = fonts.layout(sign, &TextStyle::default());
-                canvas.text(fonts, &sign, x, y + ABOVE, color);
-            };
-            if !before.is_empty() {
-                sign(before, start);
-            }
-            if !after.is_empty() {
-                sign(after, inside.x + inside.width - SIDE - MARK / 2.0);
+            let end = inside.x + inside.width - SIDE - MARK / 2.0;
+            for (sign, x) in row.signs.iter().zip([start, end]) {
+                if let Some(sign) = sign {
+                    canvas.text(fonts, sign, x, y + ABOVE, color);
+                }
             }
             canvas.text(fonts, text, start + marks, y + ABOVE, color);
         }
@@ -314,17 +311,17 @@ impl Kind {
     }
 
     /// What stands before and after the label.
-    fn signs(&self) -> (&'static str, &'static str) {
+    fn signs(&self) -> [&'static str; 2] {
         match self {
-            Self::Back => ("‹", ""),
-            Self::Separator => ("", ""),
+            Self::Back => ["‹", ""],
+            Self::Separator => ["", ""],
             Self::Action { mark, submenu, .. } => {
                 let before = match mark {
                     Some(Mark::Check(true)) => "✓",
                     Some(Mark::Radio(true)) => "●",
                     _ => "",
                 };
-                (before, if *submenu { "›" } else { "" })
+                [before, if *submenu { "›" } else { "" }]
             }
         }
     }
@@ -350,9 +347,14 @@ fn rows(fonts: &mut Fonts, entries: &[Entry], is_submenu: bool, room: f32) -> Ve
     let mut push = |kind: Kind, label: Option<&str>| {
         let text = label.map(|label| fonts.layout(label, &style));
         let height = (text.as_ref()).map_or(SEPARATOR, |text| text.height() + 2.0 * ABOVE);
+        let signs = kind.signs().map(|sign| {
+            let style = TextStyle::default();
+            (!sign.is_empty()).then(|| fonts.layout(sign, &style))
+        });
         rows.push(Row {
             kind,
             text,
+            signs,
             y,
             height,
         });
@@ -386,7 +388,7 @@ fn total(rows: &[Row]) -> f32 {
 fn measure(rows: &[Row], (width, height): (f32, f32)) -> (f32, f32) {
     let texts = rows.iter().filter_map(|row| row.text.as_ref());
     let widest = texts.fold(0.0, |most: f32, text| most.max(text.width()));
-    let arrows = rows.iter().any(|row| !row.kind.signs().1.is_empty());
+    let arrows = rows.iter().any(|row| row.signs[1].is_some());
     let signs = mark_width(rows) + if arrows { MARK } else { 0.0 };
     let wanted = (widest + signs + 2.0 * (PADDING + SIDE)).ceil();
     (

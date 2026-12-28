@@ -89,7 +89,7 @@ impl Network {
             links: read_links(Path::new(LINKS)),
             wifi: None,
             strength: None,
-            _watcher: bus::watch(Bus::System, SERVICE, signals, wifi, read)?,
+            _watcher: bus::watch(&slot.bus, Bus::System, SERVICE, signals, wifi, read)?,
         })
     }
 

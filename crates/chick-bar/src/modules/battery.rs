@@ -53,15 +53,15 @@ impl Battery {
         Ok(Self {
             limits: config.clone(),
             charge: None,
-            _watcher: bus::watch(Bus::System, SERVICE, signals, charges, read)?,
+            _watcher: bus::watch(&slot.bus, Bus::System, SERVICE, signals, charges, read)?,
         })
     }
 }
 
 async fn read(connection: &Connection) -> zbus::Result<Option<Charge>> {
     // Unlike for other services, asking may start it, because nothing else does.
-    let proxy = zbus::Proxy::new(connection, SERVICE, PATH, "org.freedesktop.DBus.Properties");
-    let values: Values = proxy.await?.call("GetAll", &(INTERFACE,)).await?;
+    let place = (SERVICE, PATH, "org.freedesktop.DBus.Properties");
+    let values: Values = bus::call(connection, place, "GetAll", &(INTERFACE,)).await?;
     Ok(parse(&values))
 }
 
