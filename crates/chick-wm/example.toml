@@ -31,6 +31,7 @@ tap = true
 tap_and_drag = true
 drag_lock = true          # lifting the finger for a moment does not end a drag
 disable_while_typing = true
+swipe_distance = 100      # how far three fingers go to change the workspace. 0 turns it off
 
 [layout]
 default = "tile"     # tile, vertical-tile or scroller

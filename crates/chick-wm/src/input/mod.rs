@@ -5,13 +5,15 @@ mod constraint;
 pub mod drag;
 pub mod focus;
 pub mod pressed;
+pub mod swipe;
 
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use smithay::backend::input::{
-    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-    KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent as _,
+    GestureSwipeUpdateEvent as _, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
+    PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
 };
 use smithay::input::keyboard::{FilterResult, Keysym};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
@@ -20,9 +22,10 @@ use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 
 use crate::input::binds::Binds;
 use crate::input::constraint::Movement;
+use crate::input::swipe::Swipe;
 use crate::layout::{Mode, Rect, confine};
 use crate::state::State;
-use chick_ipc::Action;
+use chick_ipc::{Action, WorkspaceTarget};
 
 /// How far a wheel click scrolls, for mice that only report clicks.
 const PIXELS_PER_CLICK: f64 = 15.0;
@@ -82,6 +85,9 @@ impl State {
             }
             InputEvent::PointerButton { event } => self.on_button::<B>(&event),
             InputEvent::PointerAxis { event } => self.on_axis::<B>(&event),
+            InputEvent::GestureSwipeBegin { event } => self.swipe = Swipe::begin(event.fingers()),
+            InputEvent::GestureSwipeUpdate { event } => self.on_swipe(event.delta().into()),
+            InputEvent::GestureSwipeEnd { .. } => self.swipe = None,
             _ => {}
         }
     }
@@ -356,6 +362,20 @@ impl State {
         };
         pointer.button(self, &event);
         pointer.frame(self);
+    }
+
+    /// Goes to another workspace, at most once until the fingers are lifted.
+    fn on_swipe(&mut self, delta: (f64, f64)) {
+        let distance = self.config.input.touchpad.swipe_distance;
+        if distance == 0 || self.config.kiosk || self.is_locked() {
+            self.swipe = None;
+            return;
+        }
+        let swipe = self.swipe.as_mut();
+        if let Some(step) = swipe.and_then(|swipe| swipe.moved(delta, distance.into())) {
+            self.swipe = None;
+            self.run_bind(Action::Workspace(WorkspaceTarget::Step(step)));
+        }
     }
 
     fn on_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {

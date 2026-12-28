@@ -101,6 +101,7 @@ sudo ./install.sh --remove
 | `mod+h/j/k/l` | Go to the window on the left, below, above or on the right |
 | `mod+shift+h/j/k/l` | Move the window |
 | `mod+1` to `9` | Go to a workspace |
+| Swipe left or right with three fingers | Go to the next or previous workspace |
 | `mod+shift+1` to `9` | Move the window to a workspace |
 | `mod+f`, `mod+shift+f` | Maximize, fullscreen |
 | `mod+v` | Let the window float, or tile it again |

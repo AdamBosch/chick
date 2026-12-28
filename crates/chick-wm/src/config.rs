@@ -85,6 +85,8 @@ pub struct Touchpad {
     /// Lifting the finger for a moment does not end a drag.
     pub drag_lock: bool,
     pub disable_while_typing: bool,
+    /// How far three fingers go to change the workspace. 0 turns it off.
+    pub swipe_distance: u16,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -294,6 +296,7 @@ impl Default for Touchpad {
             tap_and_drag: true,
             drag_lock: true,
             disable_while_typing: true,
+            swipe_distance: 100,
         }
     }
 }
