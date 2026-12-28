@@ -357,6 +357,16 @@ impl<W: Clone + PartialEq> Workspaces<W> {
         }
     }
 
+    /// Moves the focused window, and goes to its new workspace. Does nothing if
+    /// there is no window.
+    pub fn follow_focused_to(&mut self, index: usize, options: &Options) {
+        if let Some(window) = self.active().focused().cloned() {
+            // Before the window is there, because an empty one can open here.
+            self.show(index);
+            self.transfer(&window, index, options);
+        }
+    }
+
     /// Moves a window to what an output shows, and focuses it there.
     pub fn move_to_output(&mut self, window: &W, output: &str, options: &Options) {
         if let Some(index) = self.index_on(output) {
@@ -477,6 +487,43 @@ mod tests {
         assert_eq!(all.active().focused(), Some(&2));
         assert!(all.remove(&1));
         assert!(!all.remove(&1));
+    }
+
+    #[test]
+    fn follows_windows() {
+        let mut all = workspaces(3);
+        // Without a window, there is nothing to follow.
+        all.follow_focused_to(1, &options());
+        assert_eq!(all.active_index(), 0);
+        all.active_mut().insert(1, &options());
+        all.show(1);
+        all.active_mut().insert(2, &options());
+        all.follow_focused_to(0, &options());
+        assert_eq!((all.active_index(), all.last_index()), (0, 1));
+        assert_eq!(all.active().focused(), Some(&2));
+        assert_eq!(all.active().windows().count(), 2);
+        // Nowhere else to go.
+        all.follow_focused_to(0, &options());
+        all.follow_focused_to(5, &options());
+        assert_eq!((all.active_index(), all.last_index()), (0, 1));
+        assert_eq!(all.active().windows().count(), 2);
+    }
+
+    #[test]
+    fn follows_windows_across_outputs() {
+        let mut all = workspaces(4);
+        all.add_output("B");
+        all.focus_output("B");
+        all.active_mut().insert(1, &options());
+        // An empty workspace opens where the focus is.
+        all.follow_focused_to(2, &options());
+        assert_eq!(shown(&all), [("A", 0), ("B", 2)]);
+        assert_eq!(all.output_with(&1), Some("B"));
+        // One that is shown stays on its output.
+        all.follow_focused_to(0, &options());
+        assert_eq!(shown(&all), [("A", 0), ("B", 2)]);
+        assert_eq!(all.focused_output(), Some("A"));
+        assert_eq!(all.active().focused(), Some(&1));
     }
 
     #[test]
