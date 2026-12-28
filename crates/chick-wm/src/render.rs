@@ -9,19 +9,22 @@ use smithay::backend::renderer::element::surface::{
     WaylandSurfaceRenderElement, render_elements_from_surface_tree,
 };
 use smithay::backend::renderer::element::texture::TextureRenderElement;
-use smithay::backend::renderer::element::utils::{CropRenderElement, RescaleRenderElement};
+use smithay::backend::renderer::element::utils::{
+    CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement,
+};
 use smithay::backend::renderer::element::{Element as _, Kind};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::desktop::{PopupManager, Window};
 use smithay::input::pointer::{CursorImageStatus, CursorImageSurfaceData};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Physical, Point, Rectangle, Scale};
+use smithay::utils::{Logical, Physical, Point, Rectangle, Scale, Size};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::wlr_layer::Layer as Level;
 
 use crate::blur::BackdropElement;
 use crate::cursor::CursorPicture;
+use crate::label;
 use crate::layout::Rect;
 use crate::motion::{Closing, Look};
 use crate::protocols::layer_shell::{Layer, visible_on};
@@ -31,7 +34,7 @@ use crate::shapes::{Border, BorderElement, Rounded, Shaders, Shape};
 use crate::xwayland::menu_rect;
 
 type Surface = WaylandSurfaceRenderElement<GlesRenderer>;
-type Resized<E> = RescaleRenderElement<CropRenderElement<E>>;
+type Resized<E> = RelocateRenderElement<RescaleRenderElement<CropRenderElement<E>>>;
 
 smithay::backend::renderer::element::render_elements! {
     pub Element<=GlesRenderer>;
@@ -148,7 +151,10 @@ impl Scene<'_> {
         }
         // A menu can be larger than its window, and is on top of all of them.
         for (placed, look) in windows() {
-            if let Some(surface) = placed.window.wl_surface() {
+            // In the overview, they would be too large.
+            if placed.card.is_none()
+                && let Some(surface) = placed.window.wl_surface()
+            {
                 let content = placed.content_in(look.rect);
                 self.popup_elements(&surface, content, renderer, &mut elements);
             }
@@ -158,6 +164,11 @@ impl Scene<'_> {
         }
         for closing in &self.screen.closing {
             self.closing_elements(closing, shaders, &mut elements);
+        }
+        if self.screen.overview.is_some() {
+            for (placed, look) in windows() {
+                self.label_element(placed, look, renderer, &mut elements);
+            }
         }
         for (placed, look) in windows() {
             self.window_elements(placed, look, shaders, renderer, &mut elements);
@@ -299,6 +310,36 @@ impl Scene<'_> {
         }
     }
 
+    /// The letter in the middle of a window.
+    fn label_element(
+        &self,
+        placed: &Placed,
+        look: Look,
+        renderer: &mut GlesRenderer,
+        elements: &mut Vec<Element>,
+    ) {
+        let label = placed.card.as_ref().and_then(|card| card.label.as_ref());
+        let Some(label) = label else {
+            return;
+        };
+        let size = Size::<i32, Logical>::from(label::SIZE);
+        let size = size.to_physical_precise_round::<_, i32>(self.scale());
+        let corner = middle(self.locate_rect(look.rect)) - size.downscale(2).to_point();
+        let element = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            corner.to_f64(),
+            &label.buffer,
+            Some(look.alpha),
+            None,
+            None,
+            Kind::Unspecified,
+        );
+        match element {
+            Ok(element) => elements.push(element.into()),
+            Err(error) => tracing::warn!("cannot draw a letter: {error}"),
+        }
+    }
+
     fn window_elements(
         &self,
         placed: &Placed,
@@ -426,22 +467,44 @@ impl Scene<'_> {
         let rect = self.locate_rect(look.rect);
         let rect = zoomed(rect, middle(rect), look.zoom);
         let scale = self.scale();
-        let element = border.element(rect, scale.x * look.zoom, look.alpha, shaders);
+        // The line keeps its width, or it would be too thin to see in the overview.
+        let element = border.element(rect, scale.x, look.alpha, shaders);
         let part = element.and_then(|e| CropRenderElement::from_element(e, scale, self.region));
         elements.extend(part.map(Element::from));
     }
 
     /// What the parts of a window have to fit in.
     fn frame(&self, look: Look, border: &Border, content: Rect) -> Frame {
-        let origin = middle(self.locate_rect(look.rect));
+        let outer = self.locate_rect(look.rect);
+        let origin = middle(outer);
+        let inside = look.rect.shrink(border.width, border.width);
         let content = self.locate_rect(content);
+        let mut rect = zoomed(content, origin, look.zoom);
+        if look.zoom != 1.0 && content == self.locate_rect(inside) {
+            // The border keeps its width, and nothing may show between the two.
+            let outer = zoomed(outer, origin, look.zoom);
+            let width = f64::from(border.width) * self.scale().x;
+            let width = (width.round() as i32).clamp(0, outer.size.w.min(outer.size.h).max(0) / 2);
+            rect.loc = outer.loc + Point::from((width, width));
+            rect.size = outer.size - Size::from((2 * width, 2 * width));
+        }
+        let part = |now: i32, before: i32| f64::from(now) / f64::from(before.max(1));
+        let zoom = Scale {
+            x: part(rect.size.w, content.size.w),
+            y: part(rect.size.h, content.size.h),
+        };
+        // What ends up in the region.
+        let region = match look.zoom {
+            zoom if zoom > 0.0 => zoomed(self.region, origin, 1.0 / zoom),
+            _ => self.region,
+        };
         Frame {
-            crop: content.intersection(self.region).unwrap_or_default(),
-            origin,
-            zoom: look.zoom,
+            crop: content.intersection(region).unwrap_or_default(),
+            from: content.loc,
+            zoom,
             shape: Shape {
-                rect: zoomed(content, origin, look.zoom),
-                radius: f64::from(border.inner_radius()) * self.scale().x * look.zoom,
+                rect,
+                radius: f64::from(border.inner_radius()) * self.scale().x,
             },
         }
     }
@@ -450,9 +513,9 @@ impl Scene<'_> {
 struct Frame {
     /// Before zooming.
     crop: Rectangle<i32, Physical>,
-    /// The point that stays where it is.
-    origin: Point<i32, Physical>,
-    zoom: f64,
+    /// This corner goes to the one of `shape`.
+    from: Point<i32, Physical>,
+    zoom: Scale<f64>,
     shape: Shape,
 }
 
@@ -464,10 +527,12 @@ impl Frame {
         scale: Scale<f64>,
     ) -> Option<Resized<E>> {
         let part = CropRenderElement::from_element(element, scale, self.crop)?;
-        Some(RescaleRenderElement::from_element(
+        let part = RescaleRenderElement::from_element(part, self.from, self.zoom);
+        let by = self.shape.rect.loc - self.from;
+        Some(RelocateRenderElement::from_element(
             part,
-            self.origin,
-            self.zoom,
+            by,
+            Relocate::Relative,
         ))
     }
 }

@@ -24,6 +24,7 @@ pub struct Config {
     pub autostart: Vec<String>,
     pub input: Input,
     pub layout: Layout,
+    pub overview: Overview,
     pub animations: Animations,
     pub blur: Blur,
     pub workspaces: Workspaces,
@@ -128,6 +129,25 @@ pub struct Layout {
     pub peek: u16,
 }
 
+/// All windows of an output at once.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Overview {
+    /// Between windows.
+    pub inner_gap: u16,
+    /// At the edges of the screen.
+    pub outer_gap: u16,
+}
+
+impl Default for Overview {
+    fn default() -> Self {
+        Self {
+            inner_gap: 5,
+            outer_gap: 30,
+        }
+    }
+}
+
 /// The wallpaper behind windows that let something through.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -191,6 +211,8 @@ pub struct Animations {
     pub slide: u16,
     /// Going to another workspace.
     pub workspace: u16,
+    /// Opening and closing the overview.
+    pub overview: u16,
 }
 
 impl Default for Animations {
@@ -200,6 +222,7 @@ impl Default for Animations {
             close: 100,
             slide: 150,
             workspace: 200,
+            overview: 300,
         }
     }
 }
@@ -259,6 +282,7 @@ impl Default for Config {
             autostart: Vec::new(),
             input: Input::default(),
             layout: Layout::default(),
+            overview: Overview::default(),
             animations: Animations::default(),
             blur: Blur::default(),
             workspaces: Workspaces::default(),

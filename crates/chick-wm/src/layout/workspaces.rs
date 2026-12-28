@@ -152,6 +152,13 @@ impl<W: Clone + PartialEq> Workspaces<W> {
         self.all.iter().flat_map(|entry| entry.workspace.windows())
     }
 
+    /// The windows of all workspaces that are on an output, shown or not.
+    pub fn windows_on(&self, output: &str) -> impl Iterator<Item = &W> {
+        let all = self.all.iter().enumerate();
+        let here = all.filter(move |(index, _)| self.output_of(*index) == Some(output));
+        here.flat_map(|(_, entry)| entry.workspace.windows())
+    }
+
     /// One for each workspace, in order.
     pub fn statuses(&self) -> Vec<Status> {
         let all = self.all.iter().enumerate();
@@ -331,6 +338,16 @@ impl<W: Clone + PartialEq> Workspaces<W> {
         self.active_mut().focus(window)
     }
 
+    /// Shows the workspace of a window, and focuses the window. Returns whether there is
+    /// one.
+    pub fn show_window(&mut self, window: &W) -> bool {
+        let Some(index) = self.all.iter().position(|entry| entry.has(window)) else {
+            return false;
+        };
+        self.show(index);
+        self.active_mut().focus(window)
+    }
+
     /// The one that had the focus before this one.
     pub fn last_index(&self) -> usize {
         self.last
@@ -430,6 +447,7 @@ impl<W: Clone + PartialEq> Entry<W> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Full, Mode};
     use super::*;
 
     fn options() -> Options {
@@ -548,6 +566,49 @@ mod tests {
         all.follow_focused_to(5, &options());
         assert_eq!((all.active_index(), all.last_index()), (0, 1));
         assert_eq!(all.active().windows().count(), 2);
+    }
+
+    #[test]
+    fn goes_to_a_window_on_any_workspace() {
+        let options = options();
+        let mut all = at_home(4);
+        all.add_output("A");
+        all.add_output("B");
+        all.focus_output("A");
+        for (index, window) in [(0, 1), (1, 2), (3, 3), (3, 4)] {
+            all.get_mut(index).unwrap().insert(window, &options);
+        }
+        let here = |all: &Workspaces<u32>, output| {
+            let mut windows: Vec<u32> = all.windows_on(output).copied().collect();
+            windows.sort();
+            windows
+        };
+        assert_eq!(here(&all, "A"), [2, 3, 4]);
+        assert_eq!(here(&all, "B"), [1]);
+        let before = all.active_index();
+        assert!(all.show_window(&3));
+        assert_eq!((all.active_index(), all.last_index()), (3, before));
+        assert_eq!(all.active().focused(), Some(&3));
+        // Also when that is on another output.
+        assert!(all.show_window(&1));
+        assert_eq!(all.focused_output(), Some("B"));
+        assert!(!all.show_window(&9));
+        assert_eq!(all.active_index(), 0);
+    }
+
+    #[test]
+    fn choosing_keeps_a_window_fullscreen_unless_it_would_hide_the_choice() {
+        let options = options();
+        let mut all = workspaces(2);
+        let other = all.get_mut(1).unwrap();
+        other.insert(1, &options);
+        other.insert(2, &options);
+        other.set_full(&2, Some(Full::Fullscreen));
+        assert!(all.show_window(&2));
+        let full = Some(Mode::Full(Full::Fullscreen));
+        assert_eq!(all.active().mode(&2), full);
+        assert!(all.show_window(&1));
+        assert_eq!(all.active().mode(&2), Some(Mode::Tiled));
     }
 
     #[test]

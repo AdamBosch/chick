@@ -43,6 +43,11 @@ impl Layer {
         front && self.keyboard == KeyboardInteractivity::Exclusive
     }
 
+    /// Whether windows are in front of it.
+    pub fn is_behind(&self) -> bool {
+        matches!(self.level, Level::Background | Level::Bottom)
+    }
+
     /// Can have the keyboard after a click.
     pub fn accepts_keyboard(&self) -> bool {
         self.keyboard != KeyboardInteractivity::None

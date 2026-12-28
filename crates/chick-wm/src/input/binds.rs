@@ -154,6 +154,8 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("mod+period", "focus-output next"),
     ("mod+shift+comma", "move-to-output previous"),
     ("mod+shift+period", "move-to-output next"),
+    // After `mod+Tab`, because in a window `mod` is `alt` as well.
+    ("alt+Tab", "toggle-overview"),
 ];
 
 #[derive(Debug, Clone)]
@@ -333,5 +335,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(binds.get(&state, Keysym::q), Some(&Action::Quit));
+    }
+
+    #[test]
+    fn alt_tab_is_the_overview_whatever_mod_is() {
+        for main in [Modifier::Super, Modifier::Alt] {
+            let binds = Binds::built_in(main);
+            let alt = ModifiersState {
+                alt: true,
+                ..Default::default()
+            };
+            assert_eq!(binds.get(&alt, Keysym::Tab), Some(&Action::ToggleOverview));
+        }
     }
 }

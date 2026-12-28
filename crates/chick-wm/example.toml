@@ -42,12 +42,18 @@ new_is_master = true # tile, vertical-tile: otherwise new windows go after the f
 column_width = 0.8   # scroller: how much of the screen a window gets
 peek = 20            # scroller: pixels of the next window that stay visible
 
+# All windows of an output at once, with `alt+Tab`. In pixels.
+[overview]
+inner_gap = 5  # between windows
+outer_gap = 30 # at the edges of the screen
+
 # How long animations take, in milliseconds. 0 turns one off.
 [animations]
 open = 150
 close = 100
 move = 150      # also when a window changes its size
 workspace = 200 # going to another one
+overview = 300  # opening and closing it
 
 # The wallpaper behind windows that are not opaque. Other windows are not blurred.
 [blur]

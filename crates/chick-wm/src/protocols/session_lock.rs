@@ -121,7 +121,7 @@ impl State {
     }
 
     /// Takes the input away from everything that has it now.
-    fn drop_grabs(&mut self) {
+    pub fn drop_grabs(&mut self) {
         self.end_drag();
         self.stop_repeat();
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.clock.now().as_millis());
@@ -169,6 +169,9 @@ impl SessionLockHandler for State {
             return tracing::info!("refused to lock the screen, because it is locked already");
         }
         self.drop_grabs();
+        for screen in &mut self.screens {
+            screen.overview = None;
+        }
         self.clicked_layer = None;
         self.hovered = None;
         self.set_cursor(CursorImageStatus::default_named());

@@ -4,6 +4,7 @@
 
 mod floating;
 mod layers;
+mod overview;
 mod screens;
 mod workspace;
 mod workspaces;
@@ -15,6 +16,7 @@ use serde::Deserialize;
 
 pub use floating::{Full, Mode, Place};
 pub use layers::{Request, Zone, arrange_layers};
+pub use overview::{arrange_overview, letter};
 pub use screens::{Available, ModeRequest, arrange_screens, choose_mode, confine};
 pub use workspace::Workspace;
 pub use workspaces::{Status, Workspaces};

@@ -22,6 +22,7 @@ use chick_ipc::{OutputTarget, Step, Toward};
 use crate::blur::{Backdrop, is_opaque};
 use crate::layout::{Full, Mode, Rect, arrange_screens, neighbour};
 use crate::motion::{Closing, Look, Motion, Seen, Switch};
+use crate::overview::{Card, Overview};
 use crate::shapes::Border;
 use crate::state::{State, direction};
 use crate::xwayland::menu_rect;
@@ -36,12 +37,15 @@ pub struct Screen {
     pub rect: Rect,
     /// What layers leave for windows, from the corner of this output.
     pub area: Rect,
-    /// The windows of its workspace, from front to back.
+    /// The windows of its workspace, from front to back. In the overview, all windows of
+    /// this output.
     pub placed: Vec<Placed>,
     /// The workspace that it shows.
     pub workspace: Option<usize>,
     /// Set while it goes to another one.
     pub switch: Option<Switch>,
+    /// Set while all windows are shown at once.
+    pub overview: Option<Overview>,
     /// Windows that are gone, but still fade out.
     pub closing: Vec<Closing>,
     /// Behind windows that let something through.
@@ -57,6 +61,8 @@ pub struct Placed {
     pub window: Window,
     /// Includes the border.
     pub rect: Rect,
+    /// Set in the overview, where `rect` is smaller than the window.
+    pub card: Option<Card>,
     pub mode: Mode,
     /// Whether any of it is on an output.
     pub visible: bool,
@@ -97,6 +103,19 @@ impl Placed {
     pub fn origin_in(&self, rect: Rect) -> Point<i32, Logical> {
         let content = self.content_in(rect);
         Point::from((content.x, content.y)) - self.window.geometry().loc
+    }
+
+    /// How it looks once it is where it goes.
+    pub fn target(&self) -> Look {
+        let normal = || Look::normal(self.rect);
+        self.card
+            .as_ref()
+            .map_or_else(normal, |card| card.look(self.rect))
+    }
+
+    /// How it looks on the way there.
+    pub fn look(&self, now: Duration) -> Look {
+        self.motion.look(self.target(), now)
     }
 
     fn can_be_seen(&self) -> bool {
@@ -148,7 +167,8 @@ pub fn windows_on<'a>(
 ) -> impl Iterator<Item = &'a Placed> {
     let others = screens
         .iter()
-        .filter(|other| other.output != screen.output)
+        // They would hide a part of the overview.
+        .filter(|other| other.output != screen.output && screen.overview.is_none())
         .flat_map(|other| &other.placed)
         .filter(|placed| placed.loose && screen.rect.overlaps(placed.rect));
     others.chain(&screen.placed).filter(|p| p.can_be_seen())
@@ -164,11 +184,13 @@ pub fn looks_on<'a>(
     let (new, old) = offsets.map_or((0, 0), |switch| switch.offsets(screen.rect.w, now));
     let leaving = screen.switch.iter().flat_map(|switch| &switch.leaving);
     let leaving = leaving.filter(|placed| placed.window.alive());
-    let all = windows_on(screens, screen).map(move |placed| (placed, new));
-    all.chain(leaving.map(move |placed| (placed, old)))
-        .map(move |(placed, offset)| {
-            let mut look = placed.motion.look(placed.rect, now);
+    let fading = offsets.map_or(1.0, |switch| switch.alpha(now));
+    let all = windows_on(screens, screen).map(move |placed| (placed, new, 1.0));
+    all.chain(leaving.map(move |placed| (placed, old, fading)))
+        .map(move |(placed, offset, alpha)| {
+            let mut look = placed.look(now);
             look.rect.x += offset;
+            look.alpha *= alpha;
             (placed, look)
         })
 }
@@ -242,6 +264,7 @@ impl State {
             placed: Vec::new(),
             workspace: None,
             switch: None,
+            overview: None,
             closing: Vec::new(),
             backdrop: None,
             backdrop_stale: true,

@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware. The user tried the swipe with three fingers on 2026-12-28, and it works. On the same day, frames, pointer motion and dragging were made cheaper. That was compared with the version before in a headless window, with one and two outputs, but not tried on hardware.
+**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware. The user tried the swipe with three fingers on 2026-12-28, and it works. On the same day, frames, pointer motion and dragging were made cheaper. That was compared with the version before in a headless window, with one and two outputs, but not tried on hardware. The overview (`alt+Tab`) was added on 2026-12-28 as well, and only tested in a headless window, with one and two outputs.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
@@ -15,7 +15,7 @@ The compositor. It is the largest package by far, so plan on many chats: one mil
 - `backend/`: `winit` (nested, for development), `tty` (real hardware: DRM, libinput and the session) and `devices` (settings of mice and touchpads)
 - `screen.rs`: outputs, what is on them, and adding and removing them. `cursor.rs`: cursor themes, for `tty`
 - `protocols/`: the handlers Smithay calls, `input/`: keyboard, pointer and bindings. `input/drag.rs` moves and resizes windows with the mouse
-- `render.rs`: what is drawn, from front to back. `shapes.rs` and `shaders/`: rounded corners. `motion.rs`: animations. `blur.rs`: the blurred wallpaper
+- `render.rs`: what is drawn, from front to back. `shapes.rs` and `shaders/`: rounded corners. `motion.rs`: animations. `overview.rs`: all windows at once, with `label.rs` for its letters and `layout/overview.rs` for the places. `blur.rs`: the blurred wallpaper
 - `session.rs`: logging in and out. The files for it are in `session/`
 - `state.rs`: everything together. `State::run` does an action, and `State::arrange` puts windows in place after any change
 - `xwayland.rs`: X11 programs. `ipc.rs`: the server for `chickctl`. `reload.rs`, `rules.rs`, `scratchpad.rs`: what they say
@@ -62,6 +62,7 @@ Built-in bindings. `mod` is `super`, or `alt` in a window, because the composito
 | `mod+1` to `9`, `mod+shift+1` to `9` | `workspace`, `move-to-workspace` |
 | `mod+comma/period`, `mod+shift+comma/period` | `focus-output previous/next`, `move-to-output previous/next` |
 | `mod+Tab`, `mod+ctrl+Left/Right` | `workspace last`, `workspace previous/next` |
+| `alt+Tab`, also if `mod` is something else | `toggle-overview` |
 | `ctrl+alt+shift+q` | Always quits, and cannot be changed |
 | `ctrl+alt+F1` to `F12` | Another virtual terminal, when not in a window |
 | `ctrl+alt+shift+o` | Only in a window: splits it into two outputs, or removes the second one |
@@ -73,6 +74,15 @@ With the mouse, which cannot be changed yet apart from `mod`:
 - Title bars and edges that programs draw themselves work too.
 
 On a touchpad, a swipe with three fingers to the left goes to the next workspace that has windows, and to the right to the previous one. Empty ones are skipped, unlike with `workspace next` and `previous`. `swipe_distance` in `[input.touchpad]` says how far the fingers have to go, and 0 turns it off.
+
+`alt+Tab` shows all windows of the output at once, from all its workspaces, like `togglejump` in mango. It stays open after letting go of `alt`:
+- The letter on a window goes to it, and so does a click.
+- Moving the pointer to a window selects it, and so does `focus next` or `previous`. `alt+Tab` again, or Escape, goes to the selected one. Without a selected one, you stay where you were.
+- A right click, or `close`, closes a window. The overview ends when none is left.
+- Key bindings come before letters: with `alt+f` in the config, let go of `alt` before pressing `f`. In a window, where `mod` is `alt`, that is so for many letters.
+- Actions about workspaces and places, such as `workspace`, `move` or `toggle-fullscreen`, and the swipe do nothing until it is closed.
+
+`[overview]` has its gaps, and `overview` under `[animations]` its speed.
 
 `move-to-workspace` leaves you where you are. With `follow_window = true` under `[workspaces]`, you go to the other workspace together with the window.
 
@@ -90,6 +100,7 @@ Not there yet:
 - Outputs cannot be turned off (`wlr-output-power-management`), so `chick-idle` cannot either.
 - Only one GPU is used. Monitors on a second one stay dark.
 - The icon under the pointer during drag and drop is not drawn.
+- The overview has letters for 26 windows, always the same ones and in this order: `HJKLASDFGQWERTYUIOPZXCVBNM`. The others need the mouse.
 
 ## Decisions
 - `--kiosk COMMAND` is for `chick-greet`. Nobody has logged in there, so it has no key bindings, not even from the config, because one that starts a program would be a way in. Only switching terminals and `ctrl+alt+shift+q` work. It ends when the command ends, and uses the defaults in place of a config file with a mistake.
@@ -158,6 +169,10 @@ Not there yet:
 - `Placed::seen` holds the textures of the last picture, because a client that ends can destroy its surfaces before its window. It keeps no buffers, or clients would run out of them.
 - While something moves, each picture asks for the next one (`State::keep_moving`), so animations run at the speed of the output and stop by themselves. Dragging has none, so that it feels direct.
 - A window that grows is empty at its edge until it draws in its new size.
+- In the overview, windows keep their real size, and only their picture gets smaller (`Placed::card`), so programs do not have to draw again twice. They do not see the pointer, because it would be in the wrong place for them. Menus are closed when it opens, and not drawn.
+- The selected window of the overview is not the focus of a workspace (`State::focused_window`). Otherwise, moving the pointer over it would change workspaces and end fullscreen.
+- The places in the overview, its letters and what the keys do follow mango 0.18.4 and 0.19.22, without using its code. `workspace last` differs: it always goes to the workspace from before the overview. mango sometimes goes further back.
+- The letters are drawn from lines in `label.rs`. A library for text would have to read all fonts at the first `alt+Tab`, and keep them.
 - Blur only shows the wallpaper (layers `background` and `bottom`), not the windows below, like `blur_optimized` in mango. It is made again only when the wallpaper changes. Real blur would have to be calculated for every picture. Windows that say they are opaque have none, and neither do bars or menus.
 - In a window, the compositor around it draws the cursors that have a name. So a nested test cannot show whether the pointer moves smoothly on hardware: `Backend::draws` tells who draws it.
 - Shaders must not use `sin` for random numbers: on AMD it gives nothing useful for large inputs, and a part of the screen turned black.
@@ -235,6 +250,7 @@ What to check on hardware after changing this backend:
 10. An X11 program, such as Steam, on both monitors
 11. Sharing the screen in a browser
 12. Changing a mode, position, scale or mouse setting in the config, and then `mod+shift+r`
+13. `alt+Tab` on both monitors: smooth, also with a video or a fullscreen game, and swiping meanwhile does nothing
 
 ## Testing it without touching the live session
 Start a second, headless mango with its own `XDG_RUNTIME_DIR` and without `DBUS_SESSION_BUS_ADDRESS` (otherwise it changes the environment of the user's systemd session):
@@ -244,6 +260,8 @@ env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY XDG_RUNTIME_DIR=/s
 ```
 
 Run `chick-wm` in it, press `ctrl+alt+shift+o` for a second output, take pictures with `grim`, and send input with the virtual keyboard and pointer protocols. mango swallows the first key of each new virtual keyboard, so send one that does nothing first.
+
+Without mango, any compositor based on wlroots will do. The overview was tested in wlroots' own example `tinywl`, changed to read keys and pointer motions from a pipe, with pictures from `chick-shot`.
 
 For `chick-lock`, `bwrap --unshare-user --uid 0 --gid 0 --dev-bind / / --bind PAMDIR /etc/pam.d --bind SHADOW /etc/shadow` with a `pam_unix` rule and an own shadow file gives a test password for `root`.
 

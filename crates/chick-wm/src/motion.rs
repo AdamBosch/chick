@@ -68,12 +68,21 @@ pub struct Look {
 }
 
 impl Look {
-    /// From gone at 0 to normal at 1.
-    fn appearing(rect: Rect, progress: f64) -> Self {
+    /// As it is.
+    pub fn normal(rect: Rect) -> Self {
         Self {
             rect,
-            zoom: SMALL + (1.0 - SMALL) * progress,
-            alpha: progress as f32,
+            zoom: 1.0,
+            alpha: 1.0,
+        }
+    }
+
+    /// From gone at 0 to `self` at 1.
+    fn appearing(self, progress: f64) -> Self {
+        Self {
+            zoom: self.zoom * (SMALL + (1.0 - SMALL) * progress),
+            alpha: self.alpha * progress as f32,
+            ..self
         }
     }
 }
@@ -82,17 +91,24 @@ impl Look {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Motion {
     /// Coming from somewhere else, or from another size.
-    pub slide: Option<(Rect, Timeline)>,
+    pub slide: Option<(Look, Timeline)>,
     pub open: Option<Timeline>,
 }
 
 impl Motion {
-    pub fn look(&self, target: Rect, now: Duration) -> Look {
-        let rect = match self.slide {
-            Some((from, time)) => between(from, target, time.progress(now)),
+    pub fn look(&self, target: Look, now: Duration) -> Look {
+        let look = match self.slide {
+            Some((from, time)) => {
+                let progress = time.progress(now);
+                Look {
+                    rect: between(from.rect, target.rect, progress),
+                    zoom: from.zoom + (target.zoom - from.zoom) * progress,
+                    ..target
+                }
+            }
             None => target,
         };
-        Look::appearing(rect, self.open.map_or(1.0, |time| time.progress(now)))
+        look.appearing(self.open.map_or(1.0, |time| time.progress(now)))
     }
 
     fn settle(&mut self, now: Duration) {
@@ -113,11 +129,20 @@ fn between(from: Rect, to: Rect, progress: f64) -> Rect {
     Rect::new(x, y, right - x, bottom - y)
 }
 
+/// How one workspace makes place for another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// The new one comes from the right.
+    Forward,
+    Back,
+    /// After the overview, what does not belong to the workspace fades out.
+    Fade,
+}
+
 /// One workspace makes place for another.
 pub struct Switch {
     pub time: Timeline,
-    /// Whether the new one comes from the right.
-    pub forward: bool,
+    pub way: Way,
     /// The windows of the old one.
     pub leaving: Vec<Placed>,
 }
@@ -127,9 +152,18 @@ impl Switch {
     /// was, on an output of this width.
     pub fn offsets(&self, width: i32, now: Duration) -> (i32, i32) {
         let done = (f64::from(width) * self.time.progress(now)).round() as i32;
-        match self.forward {
-            true => (width - done, -done),
-            false => (done - width, done),
+        match self.way {
+            Way::Forward => (width - done, -done),
+            Way::Back => (done - width, done),
+            Way::Fade => (0, 0),
+        }
+    }
+
+    /// How much can still be seen of the old workspace.
+    pub fn alpha(&self, now: Duration) -> f32 {
+        match self.way {
+            Way::Fade => 1.0 - self.time.progress(now) as f32,
+            Way::Forward | Way::Back => 1.0,
         }
     }
 }
@@ -140,14 +174,15 @@ pub struct Closing {
     /// The content without its shadow, seen from the main surface.
     pub geometry: Rectangle<i32, Logical>,
     pub opaque: bool,
-    pub rect: Rect,
+    /// Before it started to disappear.
+    pub from: Look,
     pub border: Border,
     pub time: Timeline,
 }
 
 impl Closing {
     pub fn look(&self, now: Duration) -> Look {
-        Look::appearing(self.rect, 1.0 - self.time.progress(now))
+        self.from.appearing(1.0 - self.time.progress(now))
     }
 }
 
@@ -312,7 +347,10 @@ impl State {
                     parts: seen.parts.into_iter().map(|p| (Id::new(), p)).collect(),
                     geometry: seen.geometry,
                     opaque: seen.opaque,
-                    rect: placed.motion.look(placed.rect, now).rect,
+                    from: Look {
+                        alpha: 1.0,
+                        ..placed.look(now)
+                    },
                     border: placed.border.clone(),
                     time,
                 });
@@ -358,31 +396,56 @@ mod tests {
     fn workspaces_push_each_other() {
         let mut switch = Switch {
             time: Timeline::new(ms(0), 100).unwrap(),
-            forward: true,
+            way: Way::Forward,
             leaving: Vec::new(),
         };
         assert_eq!(switch.offsets(800, ms(0)), (800, 0));
         assert_eq!(switch.offsets(800, ms(100)), (0, -800));
         let (new, old) = switch.offsets(800, ms(20));
         assert_eq!(new - old, 800);
-        switch.forward = false;
+        assert_eq!(switch.alpha(ms(50)), 1.0);
+        switch.way = Way::Back;
         assert_eq!(switch.offsets(800, ms(0)), (-800, 0));
         assert_eq!(switch.offsets(800, ms(100)), (0, 800));
+        switch.way = Way::Fade;
+        assert_eq!(switch.offsets(800, ms(20)), (0, 0));
+        assert_eq!(switch.alpha(ms(0)), 1.0);
+        assert_eq!(switch.alpha(ms(100)), 0.0);
     }
 
     #[test]
     fn ends_where_it_should() {
-        let target = Rect::new(5, 5, 50, 50);
+        let target = Look::normal(Rect::new(5, 5, 50, 50));
+        let from = Look::normal(Rect::new(0, 0, 10, 10));
         let mut motion = Motion {
-            slide: Timeline::new(ms(0), 100).map(|time| (Rect::new(0, 0, 10, 10), time)),
+            slide: Timeline::new(ms(0), 100).map(|time| (from, time)),
             open: Timeline::new(ms(0), 50),
         };
-        assert_ne!(motion.look(target, ms(10)).rect, target);
+        assert_ne!(motion.look(target, ms(10)).rect, target.rect);
         motion.settle(ms(60));
         assert!(motion.slide.is_some() && motion.open.is_none());
         motion.settle(ms(100));
         assert_eq!(motion, Motion::default());
-        let look = motion.look(target, ms(100));
-        assert_eq!((look.rect, look.zoom, look.alpha), (target, 1.0, 1.0));
+        assert_eq!(motion.look(target, ms(100)), target);
+    }
+
+    #[test]
+    fn gets_smaller_on_the_way_into_the_overview() {
+        let from = Look::normal(Rect::new(0, 0, 100, 100));
+        let target = Look {
+            rect: Rect::new(200, 0, 100, 100),
+            zoom: 0.5,
+            alpha: 1.0,
+        };
+        let motion = Motion {
+            slide: Timeline::new(ms(0), 100).map(|time| (from, time)),
+            open: None,
+        };
+        assert_eq!(motion.look(target, ms(0)), from);
+        let half = motion.look(target, ms(10));
+        assert!(half.zoom > 0.5 && half.zoom < 1.0, "{half:?}");
+        // The client is not asked for another size.
+        assert_eq!((half.rect.w, half.rect.h), (100, 100));
+        assert_eq!(motion.look(target, ms(100)), target);
     }
 }

@@ -42,10 +42,12 @@ use crate::input::focus::Focus;
 use crate::input::pressed::Pressed;
 use crate::input::swipe::Swipe;
 use crate::ipc::Ipc;
+use crate::label::{Design, Label};
 use crate::layout::{
     Direction, Full, LayoutKind, Mode as WindowMode, Options, Place, Rect, Workspaces, confine,
 };
-use crate::motion::{Motion, Switch, Timeline};
+use crate::motion::{Look, Motion, Switch, Timeline, Way};
+use crate::overview::Card;
 use crate::protocols::layer_shell::{Layer, visible_on};
 use crate::protocols::session_lock::Lock;
 use crate::protocols::windows::names;
@@ -284,6 +286,7 @@ impl State {
         // The action works with what is on the screen now.
         self.finish_drag_motion();
         tracing::debug!("action: {action}");
+        self.check_overview(&action)?;
         let area = self.area();
         let before = self.workspaces.focused_output().map(str::to_owned);
         match action {
@@ -292,7 +295,7 @@ impl State {
                 return Ok(());
             }
             Action::Close => {
-                let focused = self.workspaces.active().focused();
+                let focused = self.focused_window();
                 if let Some(toplevel) = focused.and_then(Window::toplevel) {
                     toplevel.send_close();
                 } else if let Some(surface) = focused.and_then(Window::x11_surface)
@@ -324,6 +327,10 @@ impl State {
                 return Ok(());
             }
             Action::Reload => return self.reload(),
+            Action::ToggleOverview => return self.toggle_overview(),
+            Action::Focus(Toward::Step(step)) if self.in_overview() => {
+                self.select_step(step == Step::Next);
+            }
             Action::Focus(toward) => {
                 let workspace = self.workspaces.active_mut();
                 match direction(toward) {
@@ -410,7 +417,7 @@ impl State {
         if self.drag.is_some() || screen.rect.contains(position.x, position.y) {
             return;
         }
-        let focused = self.workspaces.active().focused();
+        let focused = self.focused_window();
         let mut placed = screen.placed.iter();
         let placed = placed.find(|placed| Some(&placed.window) == focused);
         let target = placed.map_or(screen.rect, |placed| placed.rect);
@@ -495,6 +502,7 @@ impl State {
     /// The same if only windows changed, and so the wallpaper is still where it was.
     pub fn arrange_windows(&mut self) {
         self.ipc.workspaces_stale = true;
+        self.check_overviews();
         self.arrange_layers();
         self.arrange_lock();
         if let Some(drag) = &self.drag {
@@ -509,21 +517,26 @@ impl State {
 
         let now = self.now();
         let mut old: Vec<(usize, Placed)> = Vec::new();
+        let times = &self.config.animations;
         for (index, screen) in self.screens.iter_mut().enumerate() {
+            let was_open = screen.placed.iter().any(|placed| placed.card.is_some());
             old.extend(screen.placed.drain(..).map(|placed| (index, placed)));
             // Whether it goes to another workspace.
             let before = screen.workspace;
             screen.workspace = self.workspaces.index_on(&screen.output.name());
-            if let (Some(before), Some(after)) = (before, screen.workspace)
-                && before != after
-            {
-                let time = Timeline::new(now, self.config.animations.workspace);
-                screen.switch = time.map(|time| Switch {
-                    time,
-                    forward: after > before,
-                    leaving: Vec::new(),
-                });
-            }
+            let (length, way) = match (before, screen.workspace) {
+                // It has the windows of all workspaces, so there is nothing to change.
+                _ if screen.overview.is_some() => (0, Way::Fade),
+                _ if was_open => (times.overview, Way::Fade),
+                (Some(before), Some(after)) if after > before => (times.workspace, Way::Forward),
+                (Some(before), Some(after)) if after < before => (times.workspace, Way::Back),
+                _ => continue,
+            };
+            screen.switch = Timeline::new(now, length).map(|time| Switch {
+                time,
+                way,
+                leaving: Vec::new(),
+            });
         }
         for index in 0..self.screens.len() {
             let placed = self.arrange_screen(index, &mut old);
@@ -548,7 +561,7 @@ impl State {
         }
 
         let shown = self.focused_screen().is_some();
-        let focused = self.workspaces.active().focused().filter(|_| shown);
+        let focused = self.focused_window().filter(|_| shown);
         let window = focused.and_then(Focus::of);
         let layer = self.layer_with_keyboard();
         let surface = match self.is_locked() {
@@ -580,17 +593,25 @@ impl State {
         let Screen {
             output, rect, area, ..
         } = &self.screens[index];
+        let scale = output.current_scale().integer_scale();
         let (output, screen, area) = (output.name(), *rect, *area);
-        let Some((workspace, current)) = self.workspaces.on_mut(&output) else {
-            return Vec::new();
+        let mut lifted = None;
+        let places = if self.screens[index].overview.is_some() {
+            self.arrange_cards(&output, area)
+        } else {
+            let Some((workspace, _)) = self.workspaces.on_mut(&output) else {
+                return Vec::new();
+            };
+            workspace.scroll_to_focus(area, &self.options);
+            let mut places = workspace.arrange(area, &self.options);
+            lifted = self.lift_tile(&mut places);
+            places.into_iter().map(|place| (place, None)).collect()
         };
-        workspace.scroll_to_focus(area, &self.options);
-        let mut places = workspace.arrange(area, &self.options);
-        let focused = workspace.focused().filter(|_| current).cloned();
-        let lifted = self.lift_tile(&mut places);
+        let current = self.workspaces.focused_output() == Some(&output);
+        let focused = self.focused_window().filter(|_| current).cloned();
 
         let mut all = Vec::with_capacity(places.len());
-        for mut place in places {
+        for (mut place, mut card) in places {
             place.rect = place.rect.moved_by(screen);
             if place.mode == WindowMode::Full(Full::Fullscreen) {
                 // It covers the bar too.
@@ -606,7 +627,11 @@ impl State {
                 !place.hidden && other.rect.overlaps(rect) && (loose || other.rect == screen)
             };
             let visible = self.screens.iter().any(is_on);
-            self.configure(&place, area, is_focused, visible);
+            match card {
+                // It keeps its size.
+                Some(_) => self.tell_shown(&place.window, is_focused, true),
+                None => self.configure(&place, area, is_focused, visible),
+            }
             for other in &self.screens {
                 if is_on(other) {
                     let overlap = Rectangle::new(
@@ -618,13 +643,23 @@ impl State {
                     place.window.output_leave(&other.output);
                 }
             }
-            let motion = self.motion(&place.window, rect, index, known.as_ref());
+            let motion = self.motion(&place.window, rect, card.as_ref(), index, known.as_ref());
             // Reusing it tells the renderer whether it changed.
-            let (mut border, seen, opaque, stale) = match known {
-                Some((_, known)) => (known.border, known.seen, known.opaque, known.stale),
-                None => (Border::default(), None, false, true),
+            let (mut border, seen, opaque, stale, label) = match known {
+                Some((_, known)) => {
+                    let label = known.card.and_then(|card| card.label);
+                    (known.border, known.seen, known.opaque, known.stale, label)
+                }
+                None => (Border::default(), None, false, true, None),
             };
             let colors = &self.theme.colors;
+            if let Some(card) = &mut card
+                && let Some(letter) = card.letter
+            {
+                let design = Design::new(letter, scale, is_focused, colors);
+                let label = label.filter(|label| label.design == design);
+                card.label = Some(label.unwrap_or_else(|| Label::new(design)));
+            }
             let color = match is_focused {
                 true => colors.accent,
                 false => colors.border,
@@ -642,6 +677,7 @@ impl State {
                 stale,
                 window: place.window,
                 rect,
+                card,
                 mode,
                 visible,
                 loose,
@@ -668,25 +704,42 @@ impl State {
         &self,
         window: &Window,
         rect: Rect,
+        card: Option<&Card>,
         index: usize,
         known: Option<&(usize, Placed)>,
     ) -> Motion {
         let (now, times) = (self.now(), &self.config.animations);
+        let appear = |length| Motion {
+            open: Timeline::new(now, length),
+            slide: None,
+        };
+        // The overview also has windows that could not be seen before.
+        let known = known.filter(|(_, known)| card.is_none() || known.visible);
         let Some((before, known)) = known else {
-            let open = self.opening.contains(window);
-            return Motion {
-                open: open.then(|| Timeline::new(now, times.open)).flatten(),
-                slide: None,
+            return match card {
+                _ if self.opening.contains(window) => appear(times.open),
+                Some(_) => appear(times.overview),
+                None => Motion::default(),
             };
         };
-        if known.rect == rect {
+        let target = card.map_or_else(|| Look::normal(rect), |card| card.look(rect));
+        if known.target() == target {
             return known.motion;
         }
+        let length = match known.card.is_some() == card.is_some() {
+            true => times.slide,
+            false => times.overview,
+        };
         // The mouse has to feel direct. What cannot be seen need not move, and a
         // window that changes the output would cross the ones between.
         let slides = self.drag.is_none() && known.visible && *before == index;
-        let time = Timeline::new(now, times.slide).filter(|_| slides);
-        let from = known.motion.look(known.rect, now).rect;
+        let time = Timeline::new(now, length).filter(|_| slides);
+        // How far it appeared is still in `open`.
+        let from = Motion {
+            open: None,
+            ..known.motion
+        };
+        let from = from.look(known.target(), now);
         Motion {
             slide: time.map(|time| (from, time)),
             ..known.motion
@@ -740,14 +793,19 @@ impl State {
 
     /// Tells a window that it cannot be seen any more.
     pub fn deactivate(&self, window: &Window) {
+        self.tell_shown(window, false, false);
+    }
+
+    /// Tells a window whether it can be seen, and nothing about its size.
+    fn tell_shown(&self, window: &Window, focused: bool, visible: bool) {
         if let Some(surface) = window.x11_surface() {
-            set_x11_states(surface, false, false);
+            set_x11_states(surface, focused, visible);
         }
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_pending_state(|state| {
-                set(&mut state.states, WindowState::Activated, false);
+                set(&mut state.states, WindowState::Activated, focused);
                 set(&mut state.states, WindowState::Resizing, false);
-                set(&mut state.states, WindowState::Suspended, true);
+                set(&mut state.states, WindowState::Suspended, !visible);
             });
             if toplevel.is_initial_configure_sent() {
                 toplevel.send_pending_configure();
@@ -828,7 +886,7 @@ impl State {
     }
 
     /// The size a window takes, with its border.
-    fn outer_size(&self, window: &Window) -> (i32, i32) {
+    pub fn outer_size(&self, window: &Window) -> (i32, i32) {
         let size = window.geometry().size;
         let border = 2 * self.border_width();
         (size.w.max(1) + border, size.h.max(1) + border)
@@ -884,7 +942,9 @@ impl State {
             // It opens next to its parent, on whatever output that is.
             let within = screen.and_then(|screen| {
                 let mut placed = screen.placed.iter();
-                let placed = placed.find(|p| p.visible && Some(&p.window) == parent.as_ref())?;
+                let placed = placed.find(|p| {
+                    p.visible && p.card.is_none() && Some(&p.window) == parent.as_ref()
+                })?;
                 Some((screen.output.name(), placed.rect.relative_to(screen.rect)))
             });
             if let Some((output, _)) = &within {
@@ -912,6 +972,11 @@ impl State {
             workspace.set_full(&window, Some(Full::Fullscreen));
         }
         self.protocols.windows.add(&window);
+        if let Some(screen) = self.focused_screen_mut()
+            && let Some(overview) = &mut screen.overview
+        {
+            overview.selected = Some(window);
+        }
         self.arrange();
     }
 
@@ -933,6 +998,13 @@ impl State {
             && workspace.mode(window) == Some(WindowMode::Floating)
             && workspace.float_has_size(window, size, settled && !resizing)
         {
+            return self.arrange_windows();
+        }
+        let mut placed = self.placed().filter(|placed| placed.window == *window);
+        let card = placed.find_map(|placed| placed.card.as_ref());
+        if card.is_some_and(|card| card.size != size) {
+            // An answer to something from before the overview.
+            drop(placed);
             self.arrange_windows();
         }
     }
@@ -1035,6 +1107,10 @@ impl State {
             if kind == POPUP {
                 let surface = placed.window.wl_surface()?;
                 PopupManager::popups_for_surface(&surface).next()?;
+            }
+            if placed.card.is_some() {
+                // Clients do not know about the smaller picture.
+                return None;
             }
             let origin = placed.origin();
             let kind = kind | WindowSurfaceType::SUBSURFACE;

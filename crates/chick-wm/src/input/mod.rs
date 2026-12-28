@@ -50,6 +50,8 @@ enum Press {
     Terminal(i32),
     /// Only in a window: adds an output, or removes it.
     Plug,
+    /// Leaves the overview, and goes to this window or to the selected one.
+    Choose(Option<Window>),
 }
 
 impl State {
@@ -157,6 +159,8 @@ impl State {
                 && !this.is_locked()
             {
                 Press::Action(action.clone())
+            } else if let Some(choice) = symbol.and_then(|symbol| this.overview_key(symbol)) {
+                Press::Choose(choice)
             } else {
                 return FilterResult::Forward;
             };
@@ -178,6 +182,7 @@ impl State {
             }
             Some(Press::Terminal(number)) => self.backend.switch_terminal(number),
             Some(Press::Plug) => self.plug_output(),
+            Some(Press::Choose(window)) => self.leave_overview(window),
             None => {}
         }
     }
@@ -316,7 +321,7 @@ impl State {
         // the next one below the pointer, and so on.
         let area = self.screen_with(&window).map(|screen| screen.global_area());
         let covered = area.is_some_and(|area| area.covers(placed.rect));
-        let visible = placed.mode != Mode::Tiled || covered;
+        let visible = placed.mode != Mode::Tiled || placed.card.is_some() || covered;
         self.hovered = Some(window.clone());
         let menu_open = self.seat.get_keyboard().is_some_and(|k| k.is_grabbed());
         if self.config.input.focus_follows_mouse && visible && !menu_open {
@@ -353,6 +358,12 @@ impl State {
 
     /// `raise` also puts a floating window on top.
     fn focus(&mut self, window: &Window, raise: bool) {
+        if let Some(changed) = self.select(window) {
+            if changed {
+                self.arrange_windows();
+            }
+            return;
+        }
         let focused = self.workspaces.active().focused() != Some(window)
             && self.workspaces.focus_window(window);
         if raise {
@@ -369,7 +380,9 @@ impl State {
             return;
         };
         let state = event.state();
-        if self.drag_button(event.button_code(), state) {
+        if self.overview_button(event.button_code(), state)
+            || self.drag_button(event.button_code(), state)
+        {
             return;
         }
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
@@ -397,10 +410,42 @@ impl State {
         pointer.frame(self);
     }
 
+    /// Handles a button that is pressed in the overview, unless it is for something in
+    /// front of it, such as the bar. Clients see nothing of it.
+    fn overview_button(&mut self, button: u32, state: ButtonState) -> bool {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return false;
+        };
+        let position = pointer.current_location();
+        let screen = self.screen_at(position);
+        let open = screen.is_some_and(|screen| screen.overview.is_some());
+        if state == ButtonState::Released || !open || self.is_locked() || pointer.is_grabbed() {
+            return false;
+        }
+        let window = match self.under(position) {
+            Some((_, Owner::Window(placed))) => Some(placed.window.clone()),
+            Some((_, Owner::Layer(layer))) if !layer.is_behind() => return false,
+            Some((_, Owner::Menu | Owner::Lock)) => return false,
+            _ => None,
+        };
+        self.pressed.buttons.insert(button);
+        if let Some(window) = window {
+            self.pointer_output = self.screen_at(position).map(|s| s.output.clone());
+            // Also when the focus does not follow the pointer.
+            self.focus(&window, false);
+            match button {
+                drag::LEFT => self.leave_overview(Some(window)),
+                drag::RIGHT => self.run_bind(Action::Close),
+                _ => {}
+            }
+        }
+        true
+    }
+
     /// Goes to another workspace that has windows, at most once until the fingers are lifted.
     fn on_swipe(&mut self, delta: (f64, f64)) {
         let distance = self.config.input.touchpad.swipe_distance;
-        if distance == 0 || self.config.kiosk || self.is_locked() {
+        if distance == 0 || self.config.kiosk || self.is_locked() || self.in_overview() {
             self.swipe = None;
             return;
         }

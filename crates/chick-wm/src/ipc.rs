@@ -373,7 +373,7 @@ impl State {
     }
 
     fn describe_windows(&self) -> Vec<Window> {
-        let focused = self.workspaces.active().focused();
+        let focused = self.focused_window();
         let mut windows = Vec::new();
         let all = self.workspaces.all().zip(self.workspaces.statuses());
         for (index, (workspace, status)) in all.enumerate() {
@@ -393,7 +393,7 @@ impl State {
                 windows.push(Window {
                     workspace: Some(number(index)),
                     rect: rect(shown.or(place).unwrap_or_default()),
-                    focused: focused == Some(window) && status.active,
+                    focused: focused == Some(window),
                     fullscreen: mode == Some(layout::Mode::Full(Full::Fullscreen)),
                     maximized: mode == Some(layout::Mode::Full(Full::Maximized)),
                     floating: workspace.floats(window),

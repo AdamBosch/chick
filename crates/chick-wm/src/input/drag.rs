@@ -9,8 +9,8 @@ use crate::layout::{Edges, Mode, Rect, Workspace};
 use crate::state::State;
 
 /// The button codes of Linux.
-const LEFT: u32 = 0x110;
-const RIGHT: u32 = 0x111;
+pub const LEFT: u32 = 0x110;
+pub const RIGHT: u32 = 0x111;
 
 /// What the pointer does with a window until its button is released.
 pub struct Drag {

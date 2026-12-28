@@ -12,7 +12,7 @@ use crate::state::State;
 
 pub struct WindowList {
     list: ForeignToplevelListState,
-    /// The ones that are mapped, on any workspace.
+    /// The ones that are mapped, on any workspace. The oldest comes first.
     known: Vec<(Window, ForeignToplevelHandle)>,
 }
 
@@ -33,7 +33,7 @@ impl WindowList {
     pub fn remove(&mut self, window: &Window) {
         let mut known = self.known.iter();
         if let Some(index) = known.position(|(other, _)| other == window) {
-            let (_, handle) = self.known.swap_remove(index);
+            let (_, handle) = self.known.remove(index);
             self.list.remove_toplevel(&handle);
         }
     }
@@ -57,6 +57,11 @@ impl WindowList {
         let mut known = self.known.iter();
         let (window, _) = known.find(|(_, handle)| handle.identifier() == wanted)?;
         Some(window)
+    }
+
+    /// The oldest one first.
+    pub fn all(&self) -> impl DoubleEndedIterator<Item = &Window> {
+        self.known.iter().map(|(window, _)| window)
     }
 
     pub fn contains(&self, window: &Window) -> bool {

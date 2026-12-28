@@ -103,6 +103,7 @@ sudo ./install.sh --remove
 | `mod+1` to `9` | Go to a workspace |
 | Swipe left or right with three fingers | Go to the next or previous workspace with windows |
 | `mod+shift+1` to `9` | Move the window to a workspace |
+| `alt+Tab` | See all windows, and choose one by its letter or with the mouse |
 | `mod+f`, `mod+shift+f` | Maximize, fullscreen |
 | `mod+v` | Let the window float, or tile it again |
 | `mod+n` | Next layout |
