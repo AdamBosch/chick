@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware. The user tried the swipe with three fingers on 2026-12-28 and it works. Skipping empty workspaces came after that, and only has unit tests.
+**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware. The user tried the swipe with three fingers on 2026-12-28, and it works.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
