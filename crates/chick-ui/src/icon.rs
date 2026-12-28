@@ -1,12 +1,10 @@
 //! Finds and decodes icons. Everything here comes from other programs, so all
 //! sizes are checked, and what does not work is only logged.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use chick_common::{paths, theme::Color};
 use image::imageops::FilterType;
@@ -19,9 +17,6 @@ use crate::Image;
 const LARGEST_SCALE: u32 = 3;
 const LARGEST_FILE: u64 = 32 << 20;
 const LARGEST_SIDE: u32 = 8192;
-/// How long to remember which themes and directories exist. A launcher looks for many
-/// icons at once, but a daemon should notice new ones.
-const REMEMBER: Duration = Duration::from_secs(5);
 const MOST_MEMORY: u64 = 256 << 20;
 
 /// A decoded icon, not much larger than it will be shown.
@@ -233,66 +228,40 @@ fn find_in(
         // Its themes have no `index.theme`, but those installed do.
         bases.insert(0, directory.into());
     }
-    static KNOWN: Mutex<Option<(Instant, Themes)>> = Mutex::new(None);
-    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    known.take_if(|(since, themes)| since.elapsed() > REMEMBER || themes.bases != bases);
-    let (_, themes) = known.get_or_insert_with(|| (Instant::now(), Themes::new(bases)));
-    themes.find(theme, name, pixels)
+    find(&bases, theme, name, pixels)
 }
 
-/// The icon themes that were looked at.
-struct Themes {
-    bases: Vec<PathBuf>,
-    /// `None` for those that are not installed.
-    known: HashMap<String, Option<Index>>,
-}
-
-impl Themes {
-    fn new(bases: Vec<PathBuf>) -> Self {
-        Self {
-            bases,
-            known: HashMap::new(),
-        }
+/// Looks for an icon in the theme, those it builds on, and outside of themes.
+fn find(bases: &[PathBuf], theme: &str, name: &str, pixels: u32) -> Option<PathBuf> {
+    if name.contains('/') {
+        return None;
     }
-
-    /// Looks for an icon in the theme, those it builds on, and outside of themes.
-    fn find(&mut self, theme: &str, name: &str, pixels: u32) -> Option<PathBuf> {
-        if name.contains('/') {
-            return None;
+    let mut themes = vec![theme.to_owned()];
+    let mut seen = HashSet::new();
+    let mut next = 0;
+    while let Some(theme) = themes.get(next).cloned() {
+        next += 1;
+        if theme.contains('/') || !seen.insert(theme.clone()) {
+            continue;
         }
-        let mut themes = vec![theme.to_owned()];
-        let mut next = 0;
-        loop {
-            let theme = match themes.get(next) {
-                Some(theme) => theme.clone(),
-                None if themes.iter().any(|theme| theme == "hicolor") => break,
-                None => "hicolor".into(),
-            };
-            if next == themes.len() {
-                themes.push(theme.clone());
-            }
-            next += 1;
-            if theme.contains('/') {
-                continue;
-            }
-            let bases = &self.bases;
-            let index =
-                (self.known.entry(theme)).or_insert_with_key(|name| Index::load(bases, name));
-            let Some(index) = index else {
-                continue;
-            };
-            if let Some(path) = index.find(name, pixels) {
-                return Some(path);
-            }
-            for parent in &index.parents {
-                if !themes.contains(parent) {
-                    themes.push(parent.clone());
-                }
-            }
+        let index = (bases.iter())
+            .find_map(|base| fs::read_to_string(base.join(&theme).join("index.theme")).ok())
+            .map(|text| Index::parse(&text));
+        let Some(index) = index else {
+            continue;
+        };
+        if let Some(path) = index.find(bases, &theme, name, pixels) {
+            return Some(path);
         }
-        let mut files = self.bases.iter().flat_map(|base| files(base, name));
-        files.find(|path| path.is_file())
+        themes.extend(index.parents);
     }
+    if !seen.contains("hicolor")
+        && let Some(path) = find(bases, "hicolor", name, pixels)
+    {
+        return Some(path);
+    }
+    let files = (bases.iter()).flat_map(|base| files(base, name));
+    files.into_iter().find(|path| path.is_file())
 }
 
 fn files(directory: &Path, name: &str) -> [PathBuf; 2] {
@@ -302,8 +271,6 @@ fn files(directory: &Path, name: &str) -> [PathBuf; 2] {
 /// The parts of `index.theme` that are needed.
 #[derive(Debug, Default, PartialEq)]
 struct Index {
-    /// The directories of the theme.
-    bases: Vec<PathBuf>,
     parents: Vec<String>,
     directories: Vec<Directory>,
 }
@@ -314,22 +281,9 @@ struct Directory {
     size: u32,
     scale: u32,
     scalable: bool,
-    /// Where it is, once somebody looked. Most themes list many that do not exist.
-    places: Option<Vec<PathBuf>>,
 }
 
 impl Index {
-    fn load(bases: &[PathBuf], theme: &str) -> Option<Self> {
-        let themes = bases.iter().map(|base| base.join(theme));
-        let bases: Vec<_> = themes.filter(|path| path.is_dir()).collect();
-        let mut texts = bases.iter().map(|base| base.join("index.theme"));
-        let text = texts.find_map(|path| fs::read_to_string(path).ok())?;
-        Some(Self {
-            bases,
-            ..Self::parse(&text)
-        })
-    }
-
     fn parse(text: &str) -> Self {
         let mut index = Self::default();
         let mut in_theme = false;
@@ -367,18 +321,14 @@ impl Index {
     }
 
     /// The file whose size is the best for this many pixels.
-    fn find(&mut self, name: &str, pixels: u32) -> Option<PathBuf> {
-        let bases = &self.bases;
-        let mut directories: Vec<_> = self.directories.iter_mut().collect();
+    fn find(&self, bases: &[PathBuf], theme: &str, name: &str, pixels: u32) -> Option<PathBuf> {
+        let mut directories: Vec<&Directory> = self.directories.iter().collect();
         directories.sort_by_key(|directory| directory.badness(pixels));
-        directories.into_iter().find_map(|directory| {
-            let places = directory.places.get_or_insert_with(|| {
-                let places = bases.iter().map(|base| base.join(&directory.path));
-                places.filter(|path| path.is_dir()).collect()
-            });
-            let mut files = places.iter().flat_map(|place| files(place, name));
-            files.find(|path| path.is_file())
-        })
+        let paths = directories.into_iter().flat_map(|directory| {
+            let place = |base: &PathBuf| base.join(theme).join(&directory.path);
+            bases.iter().flat_map(move |base| files(&place(base), name))
+        });
+        paths.into_iter().find(|path| path.is_file())
     }
 }
 
@@ -485,9 +435,8 @@ mod tests {
             write(file, "");
         }
         let bases = [PathBuf::from("/nonexistent"), base.clone()];
-        let mut themes = Themes::new(bases.into());
-        let mut found = |name, pixels| {
-            let path = themes.find("child", name, pixels)?;
+        let found = |name, pixels| {
+            let path = find(&bases, "child", name, pixels)?;
             Some(path.strip_prefix(&base).unwrap().display().to_string())
         };
         assert_eq!(found("a", 48).unwrap(), "child/16/a.png");

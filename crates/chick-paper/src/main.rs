@@ -2,6 +2,7 @@
 
 mod config;
 mod picture;
+mod resize;
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -111,7 +112,7 @@ impl Picture {
     fn load(key: &PictureKey) -> Option<Self> {
         let path = key.path.display();
         let image = match picture::load(&key.path) {
-            Ok(image) if image.width() > 0 && image.height() > 0 => image,
+            Ok(image) if !image.is_empty() => image,
             Ok(_) => {
                 tracing::error!("cannot show {path}: it is empty");
                 return None;
@@ -124,9 +125,9 @@ impl Picture {
         tracing::debug!("loaded {path} for {:?} pixels", key.size);
         // This also frees the image at its full size.
         let placed = picture::place(image, key.mode, key.size);
-        let (width, height) = placed.pixels.dimensions();
+        let (width, height) = placed.size;
         Some(Self {
-            image: Image::from_rgba(width, height, placed.pixels.into_raw())?,
+            image: Image::from_rgba(width, height, placed.pixels)?,
             position: placed.position,
         })
     }
