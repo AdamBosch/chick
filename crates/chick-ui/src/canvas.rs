@@ -51,27 +51,38 @@ impl Rect {
 /// Scaling a much larger image down while drawing is slow and looks rough. If
 /// it is drawn often, resize it to its final size in physical pixels first.
 #[derive(Clone)]
-pub struct Image(Pixmap);
+pub struct Image {
+    pixels: Pixmap,
+    /// Hides everything below it, so it can be copied.
+    opaque: bool,
+}
 
 impl Image {
     /// From rows of RGBA pixels, not premultiplied. Returns `None` if the
     /// length of `pixels` does not match the size, or if a side is zero.
     pub fn from_rgba(width: u32, height: u32, mut pixels: Vec<u8>) -> Option<Self> {
         let size = tiny_skia::IntSize::from_wh(width, height)?;
-        for pixel in pixels.chunks_exact_mut(4) {
-            let [r, g, b, a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
-            let premultiplied = [multiply(b, a), multiply(g, a), multiply(r, a), a];
-            pixel.copy_from_slice(&premultiplied);
+        let (colors, _) = pixels.as_chunks_mut::<4>();
+        // Without an early end, which makes it several times faster.
+        let opaque = colors.iter().fold(255, |all, color| all & color[3]) == 255;
+        for color in colors {
+            let [r, g, b, a] = *color;
+            *color = if opaque {
+                [b, g, r, a]
+            } else {
+                [multiply(b, a), multiply(g, a), multiply(r, a), a]
+            };
         }
-        Pixmap::from_vec(pixels, size).map(Self)
+        let pixels = Pixmap::from_vec(pixels, size)?;
+        Some(Self { pixels, opaque })
     }
 
     pub fn width(&self) -> u32 {
-        self.0.width()
+        self.pixels.width()
     }
 
     pub fn height(&self) -> u32 {
-        self.0.height()
+        self.pixels.height()
     }
 }
 
@@ -177,18 +188,59 @@ impl<'a> Canvas<'a> {
         };
         let scale_x = rect.width() / image.width() as f32;
         let scale_y = rect.height() / image.height() as f32;
-        let exact = scale_x == 1.0 && scale_y == 1.0;
+        if scale_x == 1.0 && scale_y == 1.0 {
+            return self.copy(image, (rect.x() as i32, rect.y() as i32));
+        }
         let paint = PixmapPaint {
-            quality: if exact {
-                FilterQuality::Nearest
-            } else {
-                FilterQuality::Bilinear
-            },
+            quality: FilterQuality::Bilinear,
             ..Default::default()
         };
         let transform = Transform::from_row(scale_x, 0.0, 0.0, scale_y, rect.x(), rect.y());
         self.pixels
-            .draw_pixmap(0, 0, image.0.as_ref(), &paint, transform, None);
+            .draw_pixmap(0, 0, image.pixels.as_ref(), &paint, transform, None);
+    }
+
+    /// Draws an image that has the right size already.
+    fn copy(&mut self, image: &Image, corner: (i32, i32)) {
+        let source = image.pixels.data();
+        self.rows(corner, (image.width(), image.height()), |row, target| {
+            let start = 4 * (row.start + row.line * image.width() as usize);
+            let source = &source[start..start + target.len()];
+            if image.opaque {
+                return target.copy_from_slice(source);
+            }
+            let (source, target) = (source.as_chunks().0, target.as_chunks_mut().0);
+            for (target, source) in target.iter_mut().zip(source) {
+                blend(target, *source);
+            }
+        });
+    }
+
+    /// Calls `draw` for each line of an area that is on the canvas, with the bytes
+    /// there.
+    fn rows(
+        &mut self,
+        (left, top): (i32, i32),
+        (width, height): (u32, u32),
+        mut draw: impl FnMut(Row, &mut [u8]),
+    ) {
+        let canvas_width = self.pixels.width() as usize;
+        let columns = visible(left, width, canvas_width);
+        let lines = visible(top, height, self.pixels.height() as usize);
+        if columns.is_empty() {
+            return;
+        }
+        let x = (i64::from(left) + columns.start as i64) as usize;
+        let target = self.pixels.data_mut();
+        for line in lines {
+            let y = (i64::from(top) + line as i64) as usize;
+            let start = 4 * (y * canvas_width + x);
+            let row = Row {
+                line,
+                start: columns.start,
+            };
+            draw(row, &mut target[start..start + 4 * columns.len()]);
+        }
     }
 
     /// Draws text with its top-left corner at `x`, `y`. Emoji keep their own
@@ -222,48 +274,30 @@ impl<'a> Canvas<'a> {
 
     fn glyph(
         &mut self,
-        (left, top): (i32, i32),
-        (width, height): (u32, u32),
+        corner: (i32, i32),
+        size: (u32, u32),
         content: SwashContent,
         data: &[u8],
         color: Color,
     ) {
-        let bytes_per_pixel = match content {
-            SwashContent::Mask => 1,
-            SwashContent::Color | SwashContent::SubpixelMask => 4,
-        };
-        let canvas_width = self.pixels.width() as usize;
-        let canvas_height = self.pixels.height() as usize;
-        let target = self.pixels.data_mut();
-
-        let row_length = width as usize * bytes_per_pixel;
-        if row_length == 0 {
-            return;
-        }
-        let rows = data.chunks_exact(row_length).take(height as usize);
-        for (row, line) in rows.enumerate() {
-            let Some(y) = inside(top, row, canvas_height) else {
-                continue;
-            };
-            for (column, source) in line.chunks_exact(bytes_per_pixel).enumerate() {
-                let Some(x) = inside(left, column, canvas_width) else {
-                    continue;
-                };
-                let source = match *source {
-                    [coverage] => Color {
-                        a: multiply(color.a, coverage),
-                        ..color
-                    },
-                    [r, g, b, a] => Color {
-                        r,
-                        g,
-                        b,
-                        a: multiply(a, color.a),
-                    },
-                    _ => continue,
-                };
-                let start = (y * canvas_width + x) * 4;
-                blend(&mut target[start..start + 4], source);
+        let width = size.0 as usize;
+        match content {
+            SwashContent::Mask => self.rows(corner, size, |row, target| {
+                let source = data.iter().skip(row.line * width + row.start);
+                for (target, &coverage) in target.as_chunks_mut().0.iter_mut().zip(source) {
+                    let a = multiply(color.a, coverage);
+                    blend(target, premultiply(Color { a, ..color }));
+                }
+            }),
+            SwashContent::Color | SwashContent::SubpixelMask => {
+                self.rows(corner, size, |row, target| {
+                    let source = data.as_chunks().0.iter();
+                    let source = source.skip(row.line * width + row.start);
+                    for (target, &[r, g, b, a]) in target.as_chunks_mut().0.iter_mut().zip(source) {
+                        let a = multiply(a, color.a);
+                        blend(target, premultiply(Color { r, g, b, a }));
+                    }
+                });
             }
         }
     }
@@ -292,10 +326,17 @@ impl<'a> Canvas<'a> {
     }
 }
 
-/// `start + offset`, if it is on the canvas.
-fn inside(start: i32, offset: usize, length: usize) -> Option<usize> {
-    let position = i64::from(start) + offset as i64;
-    usize::try_from(position).ok().filter(|&p| p < length)
+/// A line of an area, and the first column of it that is on the canvas.
+struct Row {
+    line: usize,
+    start: usize,
+}
+
+/// The part of `length` pixels from `start` on that is on a canvas.
+fn visible(start: i32, length: u32, canvas: usize) -> std::ops::Range<usize> {
+    let start = i64::from(start);
+    let end = (canvas as i64 - start).clamp(0, i64::from(length));
+    (-start).clamp(0, end) as usize..end as usize
 }
 
 fn solid(color: Color) -> Paint<'static> {
@@ -340,16 +381,16 @@ fn push_rounded(path: &mut PathBuilder, rect: tiny_skia::Rect, radius: f32) {
     path.close();
 }
 
-/// Draws one pixel over a premultiplied BGRA one.
-fn blend(target: &mut [u8], source: Color) {
-    let premultiplied = [
-        multiply(source.b, source.a),
-        multiply(source.g, source.a),
-        multiply(source.r, source.a),
-        source.a,
-    ];
-    for (target, source_channel) in target.iter_mut().zip(premultiplied) {
-        *target = source_channel.saturating_add(multiply(*target, 255 - source.a));
+/// To BGRA, multiplied by the alpha.
+fn premultiply(Color { r, g, b, a }: Color) -> [u8; 4] {
+    [multiply(b, a), multiply(g, a), multiply(r, a), a]
+}
+
+/// Draws one premultiplied BGRA pixel over another.
+fn blend(target: &mut [u8; 4], source: [u8; 4]) {
+    let rest = 255 - source[3];
+    for (target, source) in target.iter_mut().zip(source) {
+        *target = source.saturating_add(multiply(*target, rest));
     }
 }
 
@@ -518,12 +559,12 @@ mod tests {
     #[test]
     fn blends_over_what_is_there() {
         let mut pixel = [255, 255, 255, 255];
-        blend(&mut pixel, Color { a: 0, ..RED });
+        blend(&mut pixel, premultiply(Color { a: 0, ..RED }));
         assert_eq!(pixel, [255; 4]);
-        blend(&mut pixel, RED);
+        blend(&mut pixel, premultiply(RED));
         assert_eq!(pixel, RED_BYTES);
         let mut pixel = [255, 255, 255, 255];
-        blend(&mut pixel, Color { a: 128, ..RED });
+        blend(&mut pixel, premultiply(Color { a: 128, ..RED }));
         assert_eq!(pixel, [127, 127, 255, 255]);
     }
 
@@ -534,5 +575,39 @@ mod tests {
         assert!(!rect.contains((30.0, 15.0)));
         assert_eq!(rect.inset(2.0), Rect::new(12.0, 12.0, 16.0, 6.0));
         assert_eq!(rect.inset(50.0).width, 0.0);
+    }
+
+    #[test]
+    fn images_are_cut_at_the_edges() {
+        let colors = [
+            [10, 0, 0, 255],
+            [20, 0, 0, 255],
+            [30, 0, 0, 255],
+            [40, 0, 0, 255],
+        ];
+        let image = Image::from_rgba(2, 2, colors.concat()).unwrap();
+        let shown = |x, y| {
+            let place = Rect::new(x, y, 2.0, 2.0);
+            let image = image.clone();
+            draw(2, 1.0, move |canvas| canvas.image(&image, place))
+        };
+        let red = |pixels: &dyn Fn(u32, u32) -> [u8; 4]| {
+            [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| pixels(x, y)[2])
+        };
+        assert_eq!(red(&shown(0.0, 0.0)), [10, 20, 30, 40]);
+        assert_eq!(red(&shown(-1.0, -1.0)), [40, 0, 0, 0]);
+        assert_eq!(red(&shown(1.0, 1.0)), [0, 0, 0, 10]);
+        for far in [-2.0, 2.0, -1e9, 1e9] {
+            assert_eq!(red(&shown(far, 0.0)), [0; 4]);
+            assert_eq!(red(&shown(0.0, far)), [0; 4]);
+        }
+
+        // One that lets something through is mixed with what is below.
+        let half = Image::from_rgba(1, 1, vec![0, 0, 0, 128]).unwrap();
+        let pixels = draw(1, 1.0, |canvas| {
+            canvas.rect(Rect::new(0.0, 0.0, 1.0, 1.0), RED);
+            canvas.image(&half, Rect::new(0.0, 0.0, 1.0, 1.0));
+        });
+        assert_eq!(pixels(0, 0), [0, 0, 127, 255]);
     }
 }
