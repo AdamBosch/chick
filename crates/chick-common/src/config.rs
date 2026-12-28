@@ -4,6 +4,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
+use toml::Spanned;
+use toml::de::{DeTable, DeValue};
 
 use crate::paths::{self, PathError};
 
@@ -58,18 +60,53 @@ pub fn load_file<T: DeserializeOwned + Default>(path: &Path) -> Result<T, Config
 
 /// `path` is only used in errors.
 fn parse<T: DeserializeOwned>(text: &str, path: &Path) -> Result<T, ConfigError> {
-    let invalid = |error: &toml::de::Error, key: Option<String>| ConfigError::Invalid {
-        path: path.to_owned(),
-        line: line_at(text, error.span().map_or(0, |span| span.start)),
-        key,
-        message: error.message().to_owned(),
-    };
+    toml::from_str(text).map_err(|error| invalid(text, path, &error))
+}
 
-    let document = toml::Deserializer::parse(text).map_err(|error| invalid(&error, None))?;
-    serde_path_to_error::deserialize(document).map_err(|error| {
-        let key = error.path().to_string();
-        invalid(error.inner(), (key != ".").then_some(key))
+fn invalid(text: &str, path: &Path, error: &toml::de::Error) -> ConfigError {
+    let start = error.span().map_or(0, |span| span.start);
+    // The error only knows the place. This fails for syntax errors, which have no key.
+    let document = DeTable::parse(text).ok();
+    ConfigError::Invalid {
+        path: path.to_owned(),
+        line: line_at(text, start),
+        key: document.and_then(|document| key_in_table(document.get_ref(), start)),
+        message: error.message().to_owned(),
+    }
+}
+
+/// Dotted path to what is at `offset` in the file.
+fn key_in_table(table: &DeTable, offset: usize) -> Option<String> {
+    table.iter().find_map(|(key, value)| {
+        let inner = match key.span().contains(&offset) {
+            true => String::new(),
+            false => key_in_value(value, offset)?,
+        };
+        Some(join(key.get_ref(), &inner))
     })
+}
+
+/// Empty if it is the value itself.
+fn key_in_value(value: &Spanned<DeValue>, offset: usize) -> Option<String> {
+    let inner = match value.get_ref() {
+        // The place of a table can be only its header, so always look inside.
+        DeValue::Table(table) => key_in_table(table, offset),
+        DeValue::Array(items) => (items.iter().enumerate()).find_map(|(index, item)| {
+            let inner = key_in_value(item, offset)?;
+            Some(join(&format!("[{index}]"), &inner))
+        }),
+        _ => None,
+    };
+    inner.or_else(|| value.span().contains(&offset).then(String::new))
+}
+
+fn join(outer: &str, inner: &str) -> String {
+    let dot = if inner.is_empty() || inner.starts_with('[') {
+        ""
+    } else {
+        "."
+    };
+    format!("{outer}{dot}{inner}")
 }
 
 /// The line, counted from 1, that holds the byte at `offset`.
@@ -173,5 +210,20 @@ mod tests {
     fn syntax_error_names_line() {
         let text = message("name = \"x\"\n[clock\n");
         assert!(text.starts_with("test.toml:2: "), "{text}");
+    }
+
+    #[test]
+    fn finds_keys_in_every_kind_of_table() {
+        for (text, key) in [
+            ("clock = 3", "clock"),
+            ("clock.interval = -1", "clock.interval"),
+            ("clock = { interval = -1 }", "clock.interval"),
+            ("clock = { zones = [\"a\", 1] }", "clock.zones[1]"),
+            ("[clock]\nother = 1", "clock.other"),
+            ("other = 1", "other"),
+        ] {
+            let text = message(text);
+            assert!(text.contains(&format!(": `{key}`: ")), "{text}");
+        }
     }
 }
