@@ -7,6 +7,7 @@ pub mod focus;
 pub mod pressed;
 pub mod swipe;
 
+use std::num::NonZeroU32;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ use crate::input::constraint::Movement;
 use crate::input::swipe::Swipe;
 use crate::layout::{Mode, Rect, confine};
 use crate::state::State;
-use chick_ipc::{Action, WorkspaceTarget};
+use chick_ipc::{Action, Step, WorkspaceTarget};
 
 /// How far a wheel click scrolls, for mice that only report clicks.
 const PIXELS_PER_CLICK: f64 = 15.0;
@@ -364,7 +365,7 @@ impl State {
         pointer.frame(self);
     }
 
-    /// Goes to another workspace, at most once until the fingers are lifted.
+    /// Goes to another workspace that has windows, at most once until the fingers are lifted.
     fn on_swipe(&mut self, delta: (f64, f64)) {
         let distance = self.config.input.touchpad.swipe_distance;
         if distance == 0 || self.config.kiosk || self.is_locked() {
@@ -374,7 +375,12 @@ impl State {
         let swipe = self.swipe.as_mut();
         if let Some(step) = swipe.and_then(|swipe| swipe.moved(delta, distance.into())) {
             self.swipe = None;
-            self.run_bind(Action::Workspace(WorkspaceTarget::Step(step)));
+            let index = self.workspaces.step_used_index(step == Step::Next);
+            if index != self.workspaces.active_index()
+                && let Some(number) = NonZeroU32::new(index as u32 + 1)
+            {
+                self.run_bind(Action::Workspace(WorkspaceTarget::Number(number)));
+            }
         }
     }
 

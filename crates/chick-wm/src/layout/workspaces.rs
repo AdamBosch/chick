@@ -338,6 +338,15 @@ impl<W: Clone + PartialEq> Workspaces<W> {
 
     /// The index of the next or previous one on this output, around the ends.
     pub fn step_index(&self, forward: bool) -> usize {
+        self.step_where(forward, |_| true)
+    }
+
+    /// The same, but only those with windows. The current one if there are no others.
+    pub fn step_used_index(&self, forward: bool) -> usize {
+        self.step_where(forward, |entry| !entry.is_empty())
+    }
+
+    fn step_where(&self, forward: bool, wanted: impl Fn(&Entry<W>) -> bool) -> usize {
         let focused = self.focused_output();
         let count = self.all.len();
         let by = |step: usize| match forward {
@@ -346,7 +355,7 @@ impl<W: Clone + PartialEq> Workspaces<W> {
         };
         let mut others = (1..count).map(by);
         others
-            .find(|&index| self.target(index) == focused)
+            .find(|&index| self.target(index) == focused && wanted(&self.all[index]))
             .unwrap_or(self.current)
     }
 
@@ -451,6 +460,38 @@ mod tests {
         assert_eq!(one.step_index(false), 0);
         one.show(7);
         assert_eq!(one.active_index(), 0);
+    }
+
+    #[test]
+    fn steps_can_skip_empty_ones() {
+        let options = options();
+        let mut all = workspaces(9);
+        // Nowhere to go, also from one that is empty itself.
+        assert_eq!(all.step_used_index(true), 0);
+        for index in [2, 6] {
+            all.get_mut(index).unwrap().insert(index as u32, &options);
+        }
+        assert_eq!(all.step_used_index(true), 2);
+        assert_eq!(all.step_index(true), 1);
+        all.show(2);
+        assert_eq!(all.step_used_index(true), 6);
+        all.show(6);
+        assert_eq!(all.step_used_index(false), 2);
+        // Around the end.
+        assert_eq!(all.step_used_index(true), 2);
+    }
+
+    #[test]
+    fn steps_to_used_ones_stay_on_the_output() {
+        let options = options();
+        let mut all = at_home(4);
+        all.add_output("A");
+        all.add_output("B");
+        all.focus_output("A");
+        all.get_mut(0).unwrap().insert(1, &options);
+        assert_eq!(all.step_used_index(false), all.active_index());
+        all.get_mut(3).unwrap().insert(2, &options);
+        assert_eq!(all.step_used_index(false), 3);
     }
 
     #[test]

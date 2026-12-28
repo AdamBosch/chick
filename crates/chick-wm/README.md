@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware. The swipe with three fingers has unit tests, but was never tried on a touchpad.
+**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware. The user tried the swipe with three fingers on 2026-12-28 and it works. Skipping empty workspaces came after that, and only has unit tests.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
@@ -72,7 +72,7 @@ With the mouse, which cannot be changed yet apart from `mod`:
 - `mod+right` resizes from the closest corner. Between tiles, the closest borders move.
 - Title bars and edges that programs draw themselves work too.
 
-On a touchpad, a swipe with three fingers to the left is `workspace next`, and to the right `workspace previous`. `swipe_distance` in `[input.touchpad]` says how far the fingers have to go, and 0 turns it off.
+On a touchpad, a swipe with three fingers to the left goes to the next workspace that has windows, and to the right to the previous one. Empty ones are skipped, unlike with `workspace next` and `previous`. `swipe_distance` in `[input.touchpad]` says how far the fingers have to go, and 0 turns it off.
 
 Dialogs and windows with a fixed size float by themselves. `[[rules]]` in the config change how certain windows open.
 
