@@ -62,6 +62,7 @@ noise = 0.02     # hides steps between similar colours
 count = 9
 layouts = {} # such as { 3 = "scroller", 4 = "vertical-tile" }
 outputs = {} # the output some belong to, such as { 1 = "HDMI-A-1", 2 = "eDP-1" }
+follow_window = false # whether `move-to-workspace` also goes to that workspace
 
 # One for each connector that needs other settings.
 # [outputs.HDMI-A-1]

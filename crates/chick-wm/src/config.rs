@@ -213,6 +213,8 @@ pub struct Workspaces {
     /// The output that some belong to, by their number.
     #[serde(deserialize_with = "by_number")]
     pub outputs: BTreeMap<usize, String>,
+    /// Whether `move-to-workspace` also goes there.
+    pub follow_window: bool,
 }
 
 /// A scratchpad with a name, for one program.
@@ -329,6 +331,7 @@ impl Default for Workspaces {
             count: 9,
             layouts: BTreeMap::new(),
             outputs: BTreeMap::new(),
+            follow_window: false,
         }
     }
 }
