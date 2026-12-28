@@ -46,13 +46,17 @@ mode = "fit"
 
 ## Decisions
 - `SIGHUP` instead of a socket: the config file stays the only place that says what is shown, so a change also survives a restart.
-- Images are loaded while drawing, not on a thread. It takes about 0.2 seconds for a 10 megapixel photo in a release build, nothing else needs an answer meanwhile, and there is no flash of an empty background.
+- Images are loaded while drawing, not on a thread. A 4K photo takes about 0.05 seconds in a release build, nothing else needs an answer meanwhile, and there is no flash of an empty background.
 - The resized images are kept while an output shows them, so outputs of the same size share one. Outputs of different sizes each decode the file.
-- Only JPEG, PNG and WebP are enabled in the `image` crate. Its resizing is good enough that `fast_image_resize` is not needed.
+- Only JPEG, PNG and WebP are enabled in the `image` crate, which is used only to decode.
+- Resizing is our own, in `resize.rs`: the same Lanczos filter as in `image`, with whole numbers and up to 4 threads. A 4K picture takes 15 ms for a 1080p output, instead of 270 ms, and differs by at most one step of 255 on screen. The compiler only makes vector instructions of it at `opt-level = 3`. With "s", it takes about three times as long.
+- Rotated photos are resized first and turned afterwards, when there are fewer pixels.
 
 ## Testing
 On 2026-12-26, seen in a headless mango (see the `chick-ui` README): all modes, per-output images, reload with good and bad configs, a rotated photo, and unplugging outputs, including all of them. A screenshot matched the image exactly at scales 1, 1.25, 1.5 and 2. At 1.1 mango rounds the surface size down, so the image is one pixel row short and gets stretched slightly. Idle for 10 seconds, it did not wake up once.
 
 Also run on the live mango session with both real monitors at scale 1: each showed its own image in the gaps between windows, a reload worked, and it did not wake up while idle. It was drawn over a running `awww-daemon`, so stop other wallpaper programs first.
+
+On 2026-12-28, in a headless sway 1.9 at 1920x1080 on 4 cores: from the start to the first frame, a 4K JPEG took 62 ms (342 ms before the own resizing and other changes), a PNG 115 ms (387 ms) and a WebP 255 ms (524 ms). Nearly all that is left is decoding. Screenshots of fill, fit, centre and tile, also with a rotated photo, were the same as before within one step of 255.
 
 Not tried: unplugging a real monitor, clicks going through, and a compositor other than mango.

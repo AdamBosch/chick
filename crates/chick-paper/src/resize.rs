@@ -1,6 +1,6 @@
 //! Resizing pictures, with a Lanczos filter in whole numbers.
 //!
-//! The `image` crate has the same filter, but is some 30 times slower. The loops
+//! The `image` crate has the same filter, but is some 6 times slower on one thread. The loops
 //! here are written so that the compiler turns them into vector instructions
 //! that multiply eight `i16` at once, for which the weights are repeated. Measure them after a change.
 

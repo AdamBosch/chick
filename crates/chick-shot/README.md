@@ -51,12 +51,15 @@ chick-shot --window "$(chick-shot --list-windows | chick-launch --dmenu --only-m
 - Only one selection can be open. Another is refused, because it would capture the first one's overlay.
 - Only shared memory is used, not GPU buffers. Colours with 10 bits are reduced to 8.
 - The compositor has 5 seconds to send a picture. An output that is on the layout but sends nothing makes the whole capture fail.
+- The PNG encoder is our own, in `chick_ui::capture`. Threads compress bands of rows, and the only repetitions it looks for are runs of zeros. It is about three times as fast as the `png` crate at its fastest setting, and the files are 5 to 15% smaller.
 - There is no config file, because there is nothing to set. The overlay uses `theme.toml`.
 
 ## Testing
 On 2026-12-26, seen in a headless mango with an output at scale 1 beside one at scale 1.5: all eight rotations give the same pixels as `grim`, as does a region at scale 1. A selection across both outputs (moved by a virtual pointer), the look of the overlay, cancelling with the right button, a click for a whole output, `--copy` with the real `chick-clip`, and capturing a kitty window also worked there. Both outputs together took under 0.1 s in a release build.
 
 mango gives pictures of windows at scale 1 and without transparency, also on an output with a higher scale.
+
+On 2026-12-28, with a fake compositor and an output of 3840x2160 on 4 cores, `--output` to a file took 69 ms, and 250 ms before the work was divided among threads. A part of the 69 ms is the fake compositor writing the picture. Not yet seen in a real compositor since that change.
 
 `tests/shot.rs` runs the program against a fake compositor. Only tested there: Escape, `--pointer`, windows with transparency, sizes that change during a capture, and a compositor that does not answer.
 
