@@ -3,6 +3,8 @@
 //! Other windows are not part of it. So it only has to be made again when the
 //! wallpaper changes, and showing it costs as much as showing a picture.
 
+use std::time::Duration;
+
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::{Element, Id, RenderElement};
@@ -22,6 +24,7 @@ use smithay::wayland::compositor::{TraversalAction, with_surface_tree_downward};
 
 use crate::config::Blur;
 use crate::render::{Element as SceneElement, Scene};
+use crate::screen::{Screen, looks_on};
 use crate::shapes::Shaders;
 use crate::state::State;
 
@@ -294,10 +297,23 @@ pub fn is_opaque(surface: &WlSurface, part: Rectangle<i32, Logical>) -> bool {
     left.is_empty()
 }
 
+/// Whether anything on an output lets the wallpaper through.
+fn needs_backdrop(screens: &[Screen], index: usize) -> bool {
+    let screen = &screens[index];
+    let mut looks = looks_on(screens, screen, Duration::ZERO);
+    !screen.has_fullscreen()
+        && (screen.closing.iter().any(|closing| !closing.opaque)
+            || looks.any(|(placed, _)| !placed.opaque))
+}
+
 impl State {
     /// Blurs the wallpaper of an output again, if it changed. To be called before
     /// drawing.
     pub fn update_backdrop(&mut self, output: &Output) {
+        // Windows can reach into other outputs.
+        for screen in &mut self.screens {
+            screen.update_opaque();
+        }
         let mut screens = self.screens.iter();
         let Some(index) = screens.position(|screen| screen.output == *output) else {
             return;
@@ -308,10 +324,11 @@ impl State {
             screen.backdrop = None;
             return;
         }
-        if self.lock.is_some() || screen.has_fullscreen() || screen.placed.is_empty() {
-            // Nothing needs it now.
+        if !screen.backdrop_stale || self.lock.is_some() || !needs_backdrop(&self.screens, index) {
             return;
         }
+        let screen = &mut self.screens[index];
+        screen.backdrop_stale = false;
         let known = screen.backdrop.take();
         let screen = &self.screens[index];
         let renderer = self.backend.renderer();
@@ -352,7 +369,10 @@ impl State {
             });
         match updated {
             Ok(backdrop) => self.screens[index].backdrop = Some(backdrop),
-            Err(error) => tracing::warn!("cannot blur the wallpaper: {error}"),
+            Err(error) => {
+                self.screens[index].backdrop_stale = true;
+                tracing::warn!("cannot blur the wallpaper: {error}");
+            }
         }
     }
 }

@@ -40,7 +40,12 @@ impl State {
         let hold = self.update_constraint();
         let from = pointer.current_location();
         if self.drag.is_none() {
-            let under = self.surface_under(from);
+            // Only remembered for the end of a grab. Unless the pointer stays, the
+            // motion below replaces it right away.
+            let under = match hold {
+                Some(Hold::Locked) => self.surface_under(from),
+                _ => None,
+            };
             pointer.relative_motion(self, under, &movement.event);
         }
         let target = match hold {
@@ -54,7 +59,7 @@ impl State {
             }
             None => movement.target,
         };
-        self.on_motion(target, movement.time);
+        self.on_motion(&pointer, target, movement.time);
     }
 
     /// Starts or ends what the program below the pointer asked for. To be called

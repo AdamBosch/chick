@@ -54,14 +54,15 @@ use crate::reload::keymap;
 use crate::rules::{Wishes, wishes};
 use crate::scratchpad::Scratchpads;
 use crate::screen::{Placed, Screen, describe, windows_on};
+use crate::shapes::Border;
 use crate::xwayland::{self, Loose, X11, menu_rect};
 use chick_ipc::{Action, DEFAULT_MODE, LayoutTarget, Step, Toward, WorkspaceTarget};
 
 /// A surface, and where it starts.
-type Found = (WlSurface, Point<f64, Logical>);
+pub type Found = (WlSurface, Point<f64, Logical>);
 
 /// What a surface belongs to.
-enum Owner<'a> {
+pub enum Owner<'a> {
     Lock,
     Window(&'a Placed),
     Layer(&'a Layer),
@@ -280,6 +281,8 @@ impl State {
             // This includes quitting: what is behind it can be an open terminal.
             return Err("the screen is locked".to_owned());
         }
+        // The action works with what is on the screen now.
+        self.finish_drag_motion();
         tracing::debug!("action: {action}");
         let area = self.area();
         let before = self.workspaces.focused_output().map(str::to_owned);
@@ -483,6 +486,15 @@ impl State {
     /// Puts windows in their place, and gives the right one the focus. To be
     /// called whenever windows, workspaces or the screen change.
     pub fn arrange(&mut self) {
+        for screen in &mut self.screens {
+            screen.backdrop_stale = true;
+        }
+        self.arrange_windows();
+    }
+
+    /// The same if only windows changed, and so the wallpaper is still where it was.
+    pub fn arrange_windows(&mut self) {
+        self.ipc.workspaces_stale = true;
         self.arrange_layers();
         self.arrange_lock();
         if let Some(drag) = &self.drag {
@@ -608,8 +620,10 @@ impl State {
             }
             let motion = self.motion(&place.window, rect, index, known.as_ref());
             // Reusing it tells the renderer whether it changed.
-            let known = known.map(|(_, known)| (known.border, known.seen));
-            let (mut border, seen) = known.unwrap_or_default();
+            let (mut border, seen, opaque, stale) = match known {
+                Some((_, known)) => (known.border, known.seen, known.opaque, known.stale),
+                None => (Border::default(), None, false, true),
+            };
             let colors = &self.theme.colors;
             let color = match is_focused {
                 true => colors.accent,
@@ -624,6 +638,8 @@ impl State {
                 border,
                 motion,
                 seen,
+                opaque,
+                stale,
                 window: place.window,
                 rect,
                 mode,
@@ -917,7 +933,7 @@ impl State {
             && workspace.mode(window) == Some(WindowMode::Floating)
             && workspace.float_has_size(window, size, settled && !resizing)
         {
-            self.arrange();
+            self.arrange_windows();
         }
     }
 
@@ -991,7 +1007,9 @@ impl State {
 
     /// What is at this position. The border of a window has no surface. The order
     /// is the same as in [`crate::render::Scene`].
-    fn under(&self, position: Point<f64, Logical>) -> Option<(Option<Found>, Owner<'_>)> {
+    pub fn under(&self, position: Point<f64, Logical>) -> Option<(Option<Found>, Owner<'_>)> {
+        const POPUP: WindowSurfaceType = WindowSurfaceType::POPUP;
+        const TOPLEVEL: WindowSurfaceType = WindowSurfaceType::TOPLEVEL;
         let screen = self.screen_at(position)?;
         if let Some(lock) = &self.lock {
             let origin = Point::from((screen.rect.x, screen.rect.y));
@@ -1013,6 +1031,11 @@ impl State {
             layers.find_map(|l| layer(l, kind).map(|found| (Some(found), Owner::Layer(l))))
         };
         let window = |placed: &Placed, kind| {
+            // Most windows have no menus, and finding that out is cheap.
+            if kind == POPUP {
+                let surface = placed.window.wl_surface()?;
+                PopupManager::popups_for_surface(&surface).next()?;
+            }
             let origin = placed.origin();
             let kind = kind | WindowSurfaceType::SUBSURFACE;
             let found = placed
@@ -1040,8 +1063,6 @@ impl State {
                 Some((Some((surface, (location + origin).to_f64())), Owner::Menu))
             })
         };
-        const POPUP: WindowSurfaceType = WindowSurfaceType::POPUP;
-        const TOPLEVEL: WindowSurfaceType = WindowSurfaceType::TOPLEVEL;
         on(Level::Overlay, POPUP)
             .or_else(|| on(Level::Overlay, TOPLEVEL))
             .or_else(|| on(Level::Top, POPUP))
@@ -1059,17 +1080,19 @@ impl State {
         self.backend.queue_redraw();
     }
 
-    /// Gives the pointer to another surface if things moved below it.
+    /// Brings everything that follows the pointer up to date. To be called before
+    /// drawing.
     pub fn refresh_pointer(&mut self) {
+        self.finish_drag_motion();
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if self.drag.is_some() || pointer.is_grabbed() {
+            return;
+        }
         let location = pointer.current_location();
         let under = self.surface_under(location);
-        if self.drag.is_some()
-            || pointer.is_grabbed()
-            || pointer.current_focus() == under.as_ref().map(|u| u.0.clone())
-        {
+        if pointer.current_focus() == under.as_ref().map(|u| u.0.clone()) {
             return;
         }
         let event = MotionEvent {
