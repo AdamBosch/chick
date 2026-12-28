@@ -13,6 +13,7 @@ mod matching;
 mod menu;
 mod view;
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::ffi::OsString;
 use std::io::Write;
@@ -34,7 +35,7 @@ use crate::config::Config;
 use crate::desktop::Environment;
 use crate::history::History;
 use crate::icons::Icons;
-use crate::lines::Raw;
+use crate::lines::Line;
 use crate::menu::{Item, Menu};
 use crate::view::{Frame, View};
 
@@ -102,7 +103,9 @@ struct Apps {
 
 #[derive(Default)]
 struct Lines {
-    raw: Vec<Raw>,
+    /// By their position, those that are not valid text. Their titles are
+    /// not quite what came in.
+    raw: HashMap<usize, Vec<u8>>,
     only_match: bool,
     /// More may follow.
     loading: bool,
@@ -113,7 +116,7 @@ struct Lines {
 #[derive(Debug, Clone, PartialEq)]
 enum Answer {
     /// The position in the input, and the line.
-    Line(usize, Raw),
+    Line(usize, Vec<u8>),
     Typed(String),
 }
 
@@ -142,7 +145,6 @@ impl Launcher {
     fn edited(&mut self) {
         self.menu.update();
         self.message = None;
-        self.view.changed();
     }
 
     fn key(&mut self, ui: &mut Ui<Self>, key: &Key, repeated: bool) {
@@ -236,7 +238,11 @@ impl Launcher {
                     return;
                 }
                 self.answer = match selected {
-                    Some(index) => Some(Answer::Line(index, lines.raw[index].clone())),
+                    Some(index) => {
+                        let title = || self.menu.item(index).title.clone().into_bytes();
+                        let raw = lines.raw.get(&index).cloned();
+                        Some(Answer::Line(index, raw.unwrap_or_else(title)))
+                    }
                     None if lines.only_match => return,
                     None => Some(Answer::Typed(self.menu.input.text().into())),
                 };
@@ -296,7 +302,7 @@ impl Launcher {
     }
 
     /// `None` is the end of the input.
-    fn add_lines(&mut self, ui: &mut Ui<Self>, new: Option<Vec<(Raw, Item)>>) {
+    fn add_lines(&mut self, ui: &mut Ui<Self>, new: Option<Vec<Line>>) {
         let Source::Lines(lines) = &mut self.source else {
             return;
         };
@@ -307,11 +313,15 @@ impl Launcher {
             }
             return;
         };
-        let (raw, items): (Vec<_>, Vec<_>) = new.into_iter().unzip();
-        lines.icons |= items.iter().any(|item| !item.icon.is_empty());
-        lines.raw.extend(raw);
+        let first = self.menu.len();
+        let items = new.into_iter().enumerate().map(|(index, line)| {
+            if let Some(raw) = line.raw {
+                lines.raw.insert(first + index, raw);
+            }
+            lines.icons |= !line.item.icon.is_empty();
+            line.item
+        });
         self.menu.add(items);
-        self.view.changed();
     }
 }
 

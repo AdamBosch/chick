@@ -68,18 +68,59 @@ impl Frame {
     }
 }
 
-struct Line {
-    title: Text,
-    icon: String,
+/// Texts of the last frame. Most are the same in the next one, and layout takes
+/// longer than drawing.
+#[derive(Default)]
+struct Texts {
+    old: Vec<Known>,
+    new: Vec<Known>,
+}
+
+struct Known {
+    spans: Vec<Span>,
+    max_width: Option<f32>,
+    text: Text,
+}
+
+impl Texts {
+    fn start_frame(&mut self) {
+        self.old = std::mem::take(&mut self.new);
+    }
+
+    fn get(&mut self, fonts: &mut Fonts, spans: Vec<Span>, max_width: Option<f32>) -> &Text {
+        let is_same = |known: &Known| known.max_width == max_width && known.spans == spans;
+        let known = match self.old.iter().position(is_same) {
+            Some(index) => self.old.swap_remove(index),
+            None => {
+                let style = TextStyle {
+                    max_width,
+                    ..TextStyle::default()
+                };
+                Known {
+                    text: fonts.layout_spans(&spans, &style),
+                    spans,
+                    max_width,
+                }
+            }
+        };
+        &self.new.insert_mut(self.new.len(), known).text
+    }
+
+    fn plain(&mut self, fonts: &mut Fonts, text: &str, max_width: Option<f32>) -> &Text {
+        let text = printable(text.chars().take(LONGEST));
+        let span = Span {
+            text,
+            ..Span::default()
+        };
+        self.get(fonts, vec![span], max_width)
+    }
 }
 
 pub struct View {
     theme: Theme,
     prompt: String,
     pub frame: Frame,
-    /// The visible entries, and the first of their places. `None` after a
-    /// change.
-    lines: Option<(usize, Vec<Line>)>,
+    texts: Texts,
 }
 
 impl View {
@@ -88,13 +129,8 @@ impl View {
             theme,
             prompt,
             frame,
-            lines: None,
+            texts: Texts::default(),
         }
-    }
-
-    /// Call it when other entries are found.
-    pub fn changed(&mut self) {
-        self.lines = None;
     }
 
     /// Without `icons` there is no space for them. `message` is shown in place
@@ -107,6 +143,7 @@ impl View {
         icons: Option<&mut Icons>,
         message: Option<&str>,
     ) {
+        self.texts.start_frame();
         let colors = self.theme.colors.clone();
         let (width, height) = canvas.size();
         let window = Rect::new(0.0, 0.0, width, height);
@@ -127,13 +164,14 @@ impl View {
     }
 
     fn draw_input(
-        &self,
+        &mut self,
         canvas: &mut Canvas,
         fonts: &mut Fonts,
         menu: &Menu,
         message: Option<&str>,
     ) {
         let colors = &self.theme.colors;
+        let texts = &mut self.texts;
         let area = self.frame.input();
         let (left, right) = (
             area.x + LINE_PADDING.0,
@@ -146,19 +184,20 @@ impl View {
             Some(message) => (message, colors.urgent, 0.75),
             None => (&*count, colors.muted, 0.5),
         };
-        let side = cut(fonts, text, (right - left) * share);
+        let side = texts.plain(fonts, text, Some((right - left) * share));
         let end = right - side.width();
-        canvas.text(fonts, &side, end, middle(side.height()), color);
+        canvas.text(fonts, side, end, middle(side.height()), color);
         let end = end - GAP;
 
-        let prompt = cut(fonts, &self.prompt, (right - left) / 3.0);
-        canvas.text(fonts, &prompt, left, middle(prompt.height()), colors.accent);
+        let prompt = texts.plain(fonts, &self.prompt, Some((right - left) / 3.0));
+        let y = middle(prompt.height());
+        canvas.text(fonts, prompt, left, y, colors.accent);
         // Spaces at the end count too, so that it can be "> ".
         let start = left + prompt.width();
 
         let (before, after) = menu.input.parts();
         let mut before = before;
-        let mut typed = fonts.layout(tail(before), &TextStyle::default());
+        let mut typed = texts.plain(fonts, tail(before), None);
         // Only the end of a long text, where the cursor is.
         while typed.width() > (end - start).max(0.0) {
             let count = before.chars().count();
@@ -166,16 +205,16 @@ impl View {
                 break;
             };
             before = &before[index..];
-            typed = fonts.layout(tail(before), &TextStyle::default());
+            typed = texts.plain(fonts, tail(before), None);
         }
         let y = middle(typed.height());
-        canvas.text(fonts, &typed, start, y, colors.text);
+        canvas.text(fonts, typed, start, y, colors.text);
         let cursor = start + typed.width();
         let caret = Rect::new(cursor, y, 1.0, typed.height());
         canvas.rect(caret, colors.accent);
         if !after.is_empty() {
-            let rest = cut(fonts, after, end - cursor - 1.0);
-            canvas.text(fonts, &rest, cursor + 1.0, y, colors.text);
+            let rest = texts.plain(fonts, after, Some(end - cursor - 1.0));
+            canvas.text(fonts, rest, cursor + 1.0, y, colors.text);
         }
     }
 
@@ -194,47 +233,28 @@ impl View {
         } else {
             0.0
         };
-        let old = (self.lines.take()).filter(|(top, _)| *top == visible.start);
-        let (_, lines) = self.lines.insert(old.unwrap_or_else(|| {
-            let width = frame.entry(0).width - 2.0 * LINE_PADDING.0 - icon_space;
-            let lines = visible.clone().filter_map(|place| {
-                let (item, marks) = menu.at(place)?;
-                let spans = highlight(&item.title, &marks, colors.accent);
-                let style = TextStyle {
-                    max_width: Some(width),
-                    ..TextStyle::default()
-                };
-                Some(Line {
-                    title: fonts.layout_spans(&spans, &style),
-                    icon: item.icon.clone(),
-                })
-            });
-            (visible.start, lines.collect())
-        }));
-
-        for (index, line) in lines.iter().enumerate() {
+        let width = frame.entry(0).width - 2.0 * LINE_PADDING.0 - icon_space;
+        for (index, place) in visible.enumerate() {
+            let selected = menu.is_selected(place);
+            let Some((item, marks)) = menu.at(place) else {
+                continue;
+            };
             let area = frame.entry(index);
-            if menu.is_selected(visible.start + index) {
+            let title = highlight(&item.title, &marks, colors.accent);
+            let title = self.texts.get(fonts, title, Some(width));
+            if selected {
                 let radius = (self.theme.border.radius as f32 / 2.0).min(area.height / 2.0);
                 canvas.rounded_rect(area, radius, colors.surface);
             }
             let left = area.x + LINE_PADDING.0;
             if let Some(icons) = &mut icons {
                 let place = Rect::new(left, area.y, frame.icon, area.height);
-                icons.draw(&line.icon, canvas, place, colors.text);
+                icons.draw(&item.icon, canvas, place, colors.text);
             }
-            let y = area.y + (area.height - line.title.height()) / 2.0;
-            canvas.text(fonts, &line.title, left + icon_space, y, colors.text);
+            let y = area.y + (area.height - title.height()) / 2.0;
+            canvas.text(fonts, title, left + icon_space, y, colors.text);
         }
     }
-}
-
-fn cut(fonts: &mut Fonts, text: &str, width: f32) -> Text {
-    let style = TextStyle {
-        max_width: Some(width),
-        ..TextStyle::default()
-    };
-    fonts.layout(&printable(text.chars().take(LONGEST)), &style)
 }
 
 /// The end of a long text.
