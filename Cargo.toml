@@ -74,3 +74,40 @@ unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Small programs, which also start faster. Panics still unwind, because `chick-lock` and
+# `chick-greet` catch them: `panic = "abort"` would be smaller, but a mistake in drawing
+# would then leave a locked screen that nothing can unlock.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = "s"
+strip = true
+
+# What works on pixels, glyphs and pictures. These loops are several times slower with "s".
+[profile.release.package.chick-paper]
+opt-level = 3
+[profile.release.package.chick-ui]
+opt-level = 3
+[profile.release.package.cosmic-text]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.harfrust]
+opt-level = 3
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.skrifa]
+opt-level = 3
+[profile.release.package.tiny-skia]
+opt-level = 3
+[profile.release.package.zeno]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
