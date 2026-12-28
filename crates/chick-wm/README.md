@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware. The user tried the swipe with three fingers on 2026-12-28, and it works.
+**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware. The user tried the swipe with three fingers on 2026-12-28, and it works. On the same day, frames, pointer motion and dragging were made cheaper. That was compared with the version before in a headless window, with one and two outputs, but not tried on hardware.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
@@ -97,6 +97,10 @@ Not there yet:
 - Smithay comes from crates.io (0.7.1), not from git. Its default features are off, see the root `Cargo.toml`.
 - No `Space` from Smithay. The layout already knows where windows are, so `Screen::placed` is enough.
 - `Display` stays in `main`, which handles client messages after each wake-up. The usual way, inside the event source, needs `unsafe`.
+- What is known about a window (`Placed::opaque` and `seen`) and the blurred wallpaper is only worked out again after something set `stale` or `backdrop_stale`. `State::forget_looks` does that for each commit, and `State::arrange` for the wallpaper. New code that changes a wallpaper, or what a window shows, in another way has to do it too.
+- A commit only draws the outputs that show the surface. So do not count on another program to draw soon: whoever changes the picture calls `queue_redraw`.
+- A dragged window follows the pointer once before each picture (`refresh_pointer`), not at each motion, because a mouse can report 1000 of them in a second.
+- `opt-level = 3` for Smithay and this package was tried on 2026-12-28. It made the program 1.7 MB larger, and frames and motions not measurably faster.
 - It only draws when something changed. If a client asks for a frame but changed nothing, a timer answers it, or the two would keep each other busy.
 - Hidden and off-screen windows get no frame callbacks and the `suspended` state, so they can stop drawing.
 - A window that is partly off-screen is not focused by hovering, only by a click. Focusing it scrolls, which would bring the next one under the pointer, and so on.

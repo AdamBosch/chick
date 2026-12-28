@@ -185,14 +185,24 @@ impl CompositorHandler for State {
         }
         if let Some(window) = self.window_of(&root) {
             window.on_commit();
+            self.forget_looks(Some(&root));
             if root == *surface {
                 self.on_window_commit(&window);
             }
+            self.redraw_surface(&root, Some(&window));
+        } else {
+            self.forget_looks(Some(&root));
+            self.redraw_surface(&root, None);
         }
         if root == *surface {
             self.on_layer_commit(surface);
         }
         self.on_popup_commit(surface);
+    }
+
+    fn destroyed(&mut self, _: &WlSurface) {
+        // It can have been part of a window, but no longer knows of which one.
+        self.forget_looks(None);
         self.backend.queue_redraw();
     }
 }

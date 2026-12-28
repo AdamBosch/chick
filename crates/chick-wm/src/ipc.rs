@@ -41,6 +41,10 @@ pub struct Ipc {
     next: u64,
     /// What subscribers know.
     sent: HashMap<EventKind, Event>,
+    /// Whether workspaces may have changed since they were sent.
+    pub workspaces_stale: bool,
+    /// The number of the keyboard layout that was sent.
+    layout: Option<u32>,
 }
 
 struct Client {
@@ -246,7 +250,7 @@ impl State {
     /// To be called whenever the program is about to wait.
     pub fn serve_ipc(&mut self) {
         for kind in EventKind::ALL {
-            if self.ipc.wants(kind) {
+            if self.ipc.wants(kind) && self.may_have_changed(kind) {
                 self.update_event(kind);
             }
         }
@@ -267,6 +271,26 @@ impl State {
         });
     }
 
+    /// Cheaper than describing it, which this would otherwise do at every wake-up.
+    fn may_have_changed(&mut self, kind: EventKind) -> bool {
+        match kind {
+            EventKind::Mode => true,
+            EventKind::KeyboardLayout => {
+                self.ipc.layout.is_none() || self.layout_index() != self.ipc.layout
+            }
+            EventKind::Workspaces => std::mem::take(&mut self.ipc.workspaces_stale),
+            EventKind::ConfigReload => false,
+        }
+    }
+
+    fn layout_index(&mut self) -> Option<u32> {
+        let keyboard = self.seat.get_keyboard()?;
+        keyboard.with_xkb_state(self, |context| {
+            let xkb = context.xkb().lock().ok()?;
+            Some(xkb.active_layout().0)
+        })
+    }
+
     /// Sends the current state if it is new, and returns it. A reload has none.
     fn update_event(&mut self, kind: EventKind) -> Option<Event> {
         let event = match kind {
@@ -283,6 +307,8 @@ impl State {
     }
 
     pub fn announce_reload(&mut self, error: Option<String>) {
+        // The same number can stand for another layout now.
+        self.ipc.layout = None;
         self.ipc.send(&Event::ConfigReload { error });
     }
 
@@ -300,6 +326,7 @@ impl State {
             codes => codes,
         };
         let code = codes.split(',').nth(index as usize).unwrap_or_default();
+        self.ipc.layout = Some(index);
         Some(KeyboardLayout {
             code: code.trim().to_owned(),
             name,

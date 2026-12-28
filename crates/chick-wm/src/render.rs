@@ -20,7 +20,7 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::wlr_layer::Layer as Level;
 
-use crate::blur::{BackdropElement, is_opaque};
+use crate::blur::BackdropElement;
 use crate::cursor::CursorPicture;
 use crate::layout::Rect;
 use crate::motion::{Closing, Look};
@@ -106,6 +106,8 @@ impl Scene<'_> {
         let shaders = shaders.as_ref();
 
         let mut elements = self.cursor_elements(renderer);
+        // Most windows have a surface, a border and what is behind them.
+        elements.reserve(3 * self.screen.placed.len() + self.layers.len());
         if let Some(lock) = self.lock {
             if let Some(surface) = lock.surface_on(&self.screen.output) {
                 let corner = self.region.loc;
@@ -338,7 +340,7 @@ impl Scene<'_> {
                 _ => part.into(),
             });
         }
-        if !is_opaque(&surface, placed.window.geometry()) {
+        if !placed.opaque {
             self.backdrop_element(&placed.border, look, &frame, shaders, elements);
         }
         self.border_element(&placed.border, look, shaders, elements);
