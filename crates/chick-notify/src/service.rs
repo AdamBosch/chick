@@ -2,15 +2,20 @@
 //! own for the command line.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::error::Error;
+use std::future::poll_fn;
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
+use chick_ui::calloop::channel::{Channel, channel};
 use chick_ui::calloop::ping::Ping;
 use chick_ui::icon::{Loader, Picture};
 use zbus::fdo::RequestNameFlags;
 use zbus::object_server::SignalEmitter;
-use zbus::proxy::MethodFlags;
-use zbus::{Connection, Proxy, Structure, Variant, connection, interface};
+use zbus::zvariant::DynamicDeserialize;
+use zbus::{Connection, Structure, Variant, connection, interface};
 
 use crate::icon::RawImage;
 use crate::store::{Notification, Reason, Signal, Store, Timeout, Urgency};
@@ -34,6 +39,8 @@ pub struct Shared {
     loader: Mutex<Loader>,
     /// Tells the drawing thread that the store changed.
     changed: Ping,
+    /// Wakes the D-Bus thread.
+    waker: Mutex<Option<Waker>>,
 }
 
 /// An entry of the history: ID, program, summary and body.
@@ -45,6 +52,7 @@ impl Shared {
             store: Mutex::new(store),
             loader: Mutex::new(loader),
             changed,
+            waker: Mutex::default(),
         }
     }
 
@@ -52,6 +60,18 @@ impl Shared {
     pub fn store(&self) -> MutexGuard<'_, Store> {
         // Every change leaves the store in order, also if a later one panics.
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn waker(&self) -> MutexGuard<'_, Option<Waker>> {
+        self.waker.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Makes the D-Bus thread send the signals that are in the store.
+    pub fn send_signals(&self) {
+        let waker = self.waker().take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
     }
 
     pub fn set_loader(&self, loader: Loader) {
@@ -242,8 +262,8 @@ fn find_icon(loader: &Loader, hints: &mut Hints, app_icon: &str) -> Option<Pictu
 
 /// They come as a flat list of keys and labels.
 fn read_actions(actions: &[String]) -> Vec<(String, String)> {
-    let pairs = actions.chunks_exact(2).take(MOST_ACTIONS);
-    let pairs = pairs.map(|pair| (pair[0].clone(), markup::clean(&pair[1], LONGEST_LABEL)));
+    let pairs = actions.as_chunks().0.iter().take(MOST_ACTIONS);
+    let pairs = pairs.map(|[key, label]| (key.clone(), markup::clean(label, LONGEST_LABEL)));
     pairs.collect()
 }
 
@@ -315,8 +335,33 @@ impl Control {
     }
 }
 
-/// Becomes the notification service of this session.
-pub fn start(shared: &Arc<Shared>) -> Result<Connection, String> {
+/// Becomes the notification service of this session, on a thread of its own. The
+/// receiver is closed if the connection is lost.
+pub fn start(shared: &Arc<Shared>) -> Result<Channel<()>, Box<dyn Error>> {
+    let (lost, on_lost) = channel();
+    let (started, result) = mpsc::channel();
+    let shared = shared.clone();
+    let run = move || {
+        zbus::block_on(async {
+            match connect(&shared).await {
+                Ok(connection) => {
+                    let _ = started.send(Ok(()));
+                    send_signals(&connection, &shared).await;
+                }
+                Err(error) => {
+                    let _ = started.send(Err(error));
+                }
+            }
+        });
+        // Dropping it is the message.
+        drop(lost);
+    };
+    std::thread::Builder::new().name("bus".into()).spawn(run)?;
+    result.recv()??;
+    Ok(on_lost)
+}
+
+async fn connect(shared: &Arc<Shared>) -> Result<Connection, String> {
     let start = async {
         let connection = connection::Builder::session()
             .serve_at(PATH, Notifications(shared.clone()))
@@ -328,7 +373,7 @@ pub fn start(shared: &Arc<Shared>) -> Result<Connection, String> {
         connection.request_name_with_flags(NAME, flags).await?;
         Ok(connection)
     };
-    zbus::block_on(start).map_err(|error| match error {
+    start.await.map_err(|error| match error {
         zbus::Error::NameTaken => "another notification daemon (such as mako, dunst or \
                                    chick-notify itself) is already running"
             .into(),
@@ -336,20 +381,42 @@ pub fn start(shared: &Arc<Shared>) -> Result<Connection, String> {
     })
 }
 
-/// Sends a signal. Waits until it is written, so do not call this while drawing.
-pub fn send(connection: &Connection, signal: Signal) {
-    let send = async {
-        let emitter = SignalEmitter::new(connection, PATH)?;
-        match signal {
-            Signal::Closed(id, reason) => {
-                Notifications::notification_closed(&emitter, id, reason as u32).await
+/// Sends the signals of the store, until the connection is lost.
+async fn send_signals(connection: &Connection, shared: &Shared) {
+    let mut closed = pin!(connection.closed());
+    loop {
+        let signals = poll_fn(|context| {
+            if closed.as_mut().poll(context).is_ready() {
+                return Poll::Ready(None);
             }
-            Signal::Token(id, token) => Notifications::activation_token(&emitter, id, &token).await,
-            Signal::Action(id, key) => Notifications::action_invoked(&emitter, id, &key).await,
+            // Before looking, so that nothing is missed in between.
+            *shared.waker() = Some(context.waker().clone());
+            let signals = shared.store().take_signals();
+            if signals.is_empty() {
+                Poll::Pending
+            } else {
+                Poll::Ready(Some(signals))
+            }
+        });
+        let Some(signals) = signals.await else {
+            return;
+        };
+        for signal in signals {
+            if let Err(error) = send(connection, signal).await {
+                tracing::warn!("cannot tell a program about its notification: {error}");
+            }
         }
-    };
-    if let Err(error) = zbus::block_on(send) {
-        tracing::warn!("cannot tell a program about its notification: {error}");
+    }
+}
+
+async fn send(connection: &Connection, signal: Signal) -> zbus::Result<()> {
+    let emitter = SignalEmitter::new(connection, PATH)?;
+    match signal {
+        Signal::Closed(id, reason) => {
+            Notifications::notification_closed(&emitter, id, reason as u32).await
+        }
+        Signal::Token(id, token) => Notifications::activation_token(&emitter, id, &token).await,
+        Signal::Action(id, key) => Notifications::action_invoked(&emitter, id, &key).await,
     }
 }
 
@@ -388,49 +455,61 @@ pub fn request(request: Request) -> Result<String, String> {
 /// The inner error is for requests that arrived, but had nothing to act on.
 async fn call(request: Request) -> zbus::Result<Result<String, &'static str>> {
     let connection = Connection::session().await?;
-    let proxy = Proxy::new(&connection, NAME, CONTROL_PATH, CONTROL).await?;
     // Or the bus may start another notification daemon.
-    let flags = MethodFlags::NO_AUTO_START;
-    let none = || zbus::Error::Failure("no answer".into());
+    let bus = "org.freedesktop.DBus";
+    let place = (bus, "/org/freedesktop/DBus", bus);
+    let is_running: bool = ask(&connection, place, "NameHasOwner", &(NAME,)).await?;
+    if !is_running {
+        return Err(zbus::fdo::Error::ServiceUnknown(NAME.into()).into());
+    }
+    let place = (NAME, CONTROL_PATH, CONTROL);
     Ok(match request {
         Request::Dismiss { all } => {
-            let () = (proxy.call_with_flags("Dismiss", flags, &(all,)).await?).ok_or_else(none)?;
+            let () = ask(&connection, place, "Dismiss", &(all,)).await?;
             Ok(String::new())
         }
         Request::Invoke(key) => {
-            let done: bool =
-                (proxy.call_with_flags("Invoke", flags, &(key,)).await?).ok_or_else(none)?;
+            let done: bool = ask(&connection, place, "Invoke", &(key,)).await?;
             let message = "there is no notification with this action";
             done.then(String::new).ok_or(message)
         }
         Request::Restore => {
-            let done: bool =
-                (proxy.call_with_flags("Restore", flags, &()).await?).ok_or_else(none)?;
+            let done: bool = ask(&connection, place, "Restore", &()).await?;
             done.then(String::new).ok_or("the history is empty")
         }
         Request::History => {
-            let past: Vec<Past> =
-                (proxy.call_with_flags("History", flags, &()).await?).ok_or_else(none)?;
+            let past: Vec<Past> = ask(&connection, place, "History", &()).await?;
             Ok(past.iter().map(show_past).collect())
         }
         Request::DoNotDisturb(value) => {
             let on = match value {
-                Some(value) => {
-                    let name = "SetDoNotDisturb";
-                    (proxy.call_with_flags(name, flags, &(value,)).await?).ok_or_else(none)?
-                }
+                Some(value) => ask(&connection, place, "SetDoNotDisturb", &(value,)).await?,
                 None => {
-                    let properties = "org.freedesktop.DBus.Properties";
-                    let proxy = Proxy::new(&connection, NAME, CONTROL_PATH, properties).await?;
-                    let property = &(CONTROL, "DoNotDisturb");
-                    let value: Option<zbus::OwnedVariant> =
-                        proxy.call_with_flags("Get", flags, property).await?;
-                    matches!(*value.ok_or_else(none)?, Variant::Bool(true))
+                    let place = (NAME, CONTROL_PATH, "org.freedesktop.DBus.Properties");
+                    let property = (CONTROL, "DoNotDisturb");
+                    let value: zbus::OwnedVariant =
+                        ask(&connection, place, "Get", &property).await?;
+                    matches!(*value, Variant::Bool(true))
                 }
             };
             Ok(if on { "on\n" } else { "off\n" }.into())
         }
     })
+}
+
+/// Calls a method. A place is a service, a path and an interface.
+async fn ask<B, T>(
+    connection: &Connection,
+    (service, path, interface): (&str, &str, &str),
+    method: &str,
+    body: &B,
+) -> zbus::Result<T>
+where
+    B: serde::Serialize + zbus::DynamicType,
+    T: for<'d> DynamicDeserialize<'d>,
+{
+    let answer = connection.call_method(Some(service), path, Some(interface), method, body);
+    answer.await?.body().deserialize()
 }
 
 fn show_past((id, app, summary, body): &Past) -> String {

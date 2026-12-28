@@ -113,14 +113,14 @@ The classes `muted`, `accent`, `warning` and `critical` change the colours. `tex
 
 ## Decisions
 - A module implements `Module` (`src/modules/mod.rs`): what it shows, its tooltip, and what the mouse does. It gets events through its `Slot`, and after each one the bar compares what all modules show and draws only if that changed.
-- Each D-Bus service has a thread and a connection of its own (`bus.rs`). Any signal of the service makes it read the whole state again, which is simpler than following each change. Only UPower may be started by asking for it.
+- All D-Bus services share one thread, on which each has a connection of its own, so one that hangs or floods the bar does not hold up the others (`bus.rs`). Nothing on that thread may block for long. Any signal of the service makes it read the whole state again, which is simpler than following each change. Only UPower may be started by asking for it. For the others the bar first asks the bus if they are running, because the calls of `zbus` that can say so in a flag bring in 100 kB of code.
 - `language` connects to `chick-wm` on a thread, because that may block. Then the socket is in the event loop, so a reload closes it and no thread is left. If `chick-wm` ends the connection, the module hides until the bar is reloaded.
 - `language` shows the code of the layout, because `chick-wm` knows no language. Codes are mostly countries, so `us` gives `US`, and `[language.names]` can change that.
 - `libpulse-binding` is used for the volume. The `pipewire` crate would need far more code to find and set volumes, and clang to build.
 - iwd tells when the signal strength passes one of four limits, so nothing is polled. Only one program can ask for that at a time. With other Wi-Fi services, such as NetworkManager, there is no network name or strength.
 - Scripts run in process groups of their own, which end with the bar. One that fails runs again within 30 seconds, for example when there is no network yet after login.
 - Only one program per session keeps the list of tray icons (`watcher.rs`). The bar waits in line for that name and never takes it away: next to waybar it shows waybar's list, and it goes on with the same icons when waybar ends.
-- Every tray icon has a thread and a connection of its own, as the other services do, so a program that hangs only affects its own icon.
+- Every tray icon has a connection of its own, as the other services do, so a program that hangs only affects its own icon.
 - Tray programs that do not say whether they are only a menu (`ItemIsMenu`) are treated as such, because `libappindicator` leaves it out.
 - Menus are layer surfaces, because `chick-ui` has no popups. Invisible surfaces on every output catch the clicks next to them, and the menu has the keyboard while it is open. A submenu replaces the menu, with a row to go back. A module only says which menu to show (`Module::menu`), so others can have one too.
 - Not supported in the tray: icons inside menus, icons that are animations, activation tokens (a program may be unable to raise its window), and old XEmbed icons.
@@ -131,13 +131,15 @@ The classes `muted`, `accent`, `warning` and `critical` change the colours. `tex
 - "Log out" runs `chickctl dispatch quit`. On other compositors it falls back to `loginctl terminate-session`, but after that SDDM 0.21 shows no login screen: its helper is killed with exit code 1, which it takes for a failed login. There, set `on_click` in `[power]` to a menu that quits the compositor.
 
 ## Testing
-`tests/bar.rs` runs the program against a fake compositor on a D-Bus of its own. It needs `dbus-daemon`, and `runs_scripts` needs an `sh` whose `echo` keeps `\n` as it is, such as bash (not dash, as on Debian and Ubuntu). It covers outputs that come and go, drawing only on changes, workspaces, scripts, clicks, tooltips, reloading, services that start and stop (a player and a battery), the keyboard layout from a fake `chick-wm`, tray icons with their clicks and menus, sharing the tray with another bar and taking over from it, and missing protocols.
+`tests/bar.rs` runs the program against a fake compositor on a D-Bus of its own. It needs `dbus-daemon`. It covers outputs that come and go, drawing only on changes, workspaces, scripts, clicks, tooltips, reloading, services that start and stop (a player and a battery), the keyboard layout from a fake `chick-wm`, tray icons with their clicks and menus, sharing the tray with another bar and taking over from it, and missing protocols.
 
 On 2026-12-26, seen in a headless mango with a virtual pointer: scales 1 and 1.5, both positions, hotplug, tooltips, the user's weather script, and with a PipeWire of its own the wheel, muting, and the sound server going away and coming back. Five reloads left no threads or files open. While idle it did not wake up once in 10 seconds, and used about 18 MB of memory.
 
 The tray was seen on the same day in a headless mango at scale 1, on a D-Bus of its own, with two `libayatana-appindicator` programs, a virtual pointer and a virtual keyboard: icons, tooltip, menus, a check mark that changes, a submenu with 60 entries, scrolling, arrow keys, Escape, and clicks next to the menu. A second waybar on that bus could join, take over and hand back the list, and all icons stayed. Idle with two icons, it did not wake up in 10 seconds and used about 17 MB. Five reloads left no threads or files open.
 
 On 2026-12-27, `language` was seen with the real `chick-wm`, nested in a window on Xvfb with `us,se`: it followed `chickctl dispatch keyboard-layout next`, was right again after three reloads, which left no threads or files open, and did not wake up in 3 seconds. Not tried: switching with a real keyboard.
+
+On 2026-12-28, in a headless sway with all default modules and one script, a release build had 5 threads (9 before the services shared one) and used about 17 MB. An update of one text took about 0.4 ms of CPU time. Five reloads left no threads or files open.
 
 On 2026-12-26, for a few seconds next to waybar on the live session with two monitors: it showed the same workspaces, layout, weather, track, volume, battery, time and Wi-Fi.
 

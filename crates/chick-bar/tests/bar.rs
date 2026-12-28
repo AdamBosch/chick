@@ -402,7 +402,7 @@ fn runs_scripts() {
 json = true
 interval = 1000
 exec = '''echo run >> $DIR/runs
-echo '{\"text\": \"a\", \"tooltip\": \"<b>one</b>\\ntwo\"}' '''
+printf '%s\\n' '{\"text\": \"a\", \"tooltip\": \"<b>one</b>\\ntwo\"}' '''
 on_click = 'echo click >> $DIR/clicks'
 [custom.gone]
 exec = 'echo; echo $$ > $DIR/id; sleep 100'

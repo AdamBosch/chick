@@ -82,6 +82,7 @@ impl Tray {
             tray.follow(&list.unwrap_or_default());
         })?;
         let only_menu = slot.receive(Self::open_menu)?;
+        let watcher = watcher::follow(&slot.bus, addresses)?;
         Ok(Self {
             config: config.clone(),
             slot,
@@ -89,7 +90,7 @@ impl Tray {
             menu: None,
             next_id: 0,
             only_menu,
-            _watcher: watcher::follow(addresses)?,
+            _watcher: watcher,
         })
     }
 
@@ -155,7 +156,14 @@ impl Tray {
             service: service.into(),
             path: path.into(),
             status: None,
-            watcher: bus::watch(Bus::Session, service, signals, statuses, read)?,
+            watcher: bus::watch(
+                &self.slot.bus,
+                Bus::Session,
+                service,
+                signals,
+                statuses,
+                read,
+            )?,
         })
     }
 
@@ -182,7 +190,8 @@ impl Tray {
                 tray.menu.take_if(|menu| menu.entries.is_none());
             }
         });
-        let watcher = entries.and_then(|e| dbusmenu::follow(&program.service, &path, e));
+        let watcher =
+            entries.and_then(|e| dbusmenu::follow(&self.slot.bus, &program.service, &path, e));
         match watcher {
             Ok(watcher) => {
                 self.menu = Some(Menu {

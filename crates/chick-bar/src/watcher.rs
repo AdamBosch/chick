@@ -19,7 +19,7 @@ use zbus::names::BusName;
 use zbus::object_server::SignalEmitter;
 use zbus::{Connection, MatchRule, MessageStream, ObjectPath, fdo, interface};
 
-use crate::bus::{self, Bus};
+use crate::bus::{self, Bus, Tasks, Worker};
 
 const NAME: &str = "org.kde.StatusNotifierWatcher";
 const PATH: &str = "/StatusNotifierWatcher";
@@ -35,20 +35,27 @@ pub const MOST_ITEMS: usize = 64;
 
 /// Sends the addresses of all icons, whenever they change. An address is the
 /// name of a service, with a path right after it.
-pub fn follow(items: Sender<Option<Vec<String>>>) -> io::Result<bus::Watcher> {
+pub fn follow(worker: &Worker, items: Sender<Option<Vec<String>>>) -> io::Result<bus::Watcher> {
     let signals = MatchRule::builder()
         .msg_type(Type::Signal)
         .path(PATH)
         .interface(NAME)
         .build()
         .map_err(io::Error::other)?;
-    let host = Host::default();
+    let host = Host {
+        name: RefCell::default(),
+        owner: RefCell::default(),
+        last: RefCell::default(),
+        own: List {
+            addresses: Arc::default(),
+            tasks: worker.tasks()?.clone(),
+        },
+    };
     let read = async move |connection: &Connection| host.read(connection).await;
-    bus::watch(Bus::Session, NAME, signals, items, read)
+    bus::watch(worker, Bus::Session, NAME, signals, items, read)
 }
 
 /// The side that shows the icons.
-#[derive(Default)]
 struct Host {
     /// Its name on the bus, once it has one.
     name: RefCell<Option<String>>,
@@ -115,12 +122,16 @@ impl Host {
 }
 
 /// Addresses that were registered here, oldest first.
-#[derive(Clone, Default)]
-struct List(Arc<Mutex<Vec<String>>>);
+#[derive(Clone)]
+struct List {
+    addresses: Arc<Mutex<Vec<String>>>,
+    tasks: Tasks,
+}
 
 impl List {
     fn lock(&self) -> MutexGuard<'_, Vec<String>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        let list = self.addresses.lock();
+        list.unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Keeps an address until its service ends.
@@ -135,8 +146,8 @@ impl List {
         let (list, connection) = (self.clone(), connection.clone());
         let emitter = SignalEmitter::new(&connection, PATH)?.into_owned();
         Watcher::status_notifier_item_registered(&emitter, &address).await?;
-        bus::in_background(move || {
-            let result = zbus::block_on(async {
+        self.tasks.add(move || async move {
+            let result: zbus::Result<()> = async {
                 if let Some((service, _)) = split(&address)
                     && !wait_for_end(&connection, service).await?
                 {
@@ -144,7 +155,8 @@ impl List {
                 }
                 list.lock().retain(|known| *known != address);
                 Watcher::status_notifier_item_unregistered(&emitter, &address).await
-            });
+            }
+            .await;
             if let Err(error) = result {
                 tracing::debug!("cannot follow {address}: {error}");
             }
@@ -165,7 +177,7 @@ async fn wait_for_end(connection: &Connection, service: &str) -> zbus::Result<bo
         .build()?;
     let mut ends = MessageStream::for_match_rule(ends, connection, None).await?;
     // It may have ended before this listened.
-    while bus::ask(connection, DBUS, "NameHasOwner", &(service,)).await? {
+    while bus::has_owner(connection, service).await? {
         let next = poll_fn(|context| Pin::new(&mut ends).poll_next(context));
         if next.await.is_none() {
             return Ok(false);

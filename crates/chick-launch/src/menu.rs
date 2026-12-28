@@ -17,9 +17,23 @@ pub struct Item {
     pub usage: f64,
 }
 
+#[derive(Debug, Clone, Copy)]
 struct Found {
     item: usize,
     quality: Quality,
+    /// Of the item. A copy, because looking it up while sorting is slow.
+    usage: f64,
+}
+
+impl Found {
+    /// The best is the least.
+    fn compare(&self, other: &Self) -> Ordering {
+        let group = |found: &Self| found.quality.kind.group();
+        (group(other).cmp(&group(self)))
+            .then(other.usage.total_cmp(&self.usage))
+            .then(other.quality.cmp(&self.quality))
+            .then(self.item.cmp(&other.item))
+    }
 }
 
 pub struct Menu {
@@ -27,8 +41,9 @@ pub struct Menu {
     pub input: Input,
     pattern: Pattern,
     matcher: Matcher,
-    /// The best first.
+    /// The best first, but only the first `ranked` are in order yet.
     found: Vec<Found>,
+    ranked: usize,
     /// Positions in `found`.
     selected: usize,
     top: usize,
@@ -44,6 +59,7 @@ impl Menu {
             pattern: Pattern::default(),
             matcher: Matcher::default(),
             found: Vec::new(),
+            ranked: 0,
             selected: 0,
             top: 0,
             lines: lines.max(1),
@@ -57,35 +73,76 @@ impl Menu {
         self.search(first);
         if let Some(selected) = selected {
             // Stay on what the user went to.
-            let place = self.found.iter().position(|found| found.item == selected);
+            let mut place = None;
+            let mut looked_at = 0;
+            while place.is_none() && looked_at < self.found.len() {
+                self.rank(looked_at + 1);
+                let mut new = self.found[looked_at..self.ranked].iter();
+                place = new.position(|found| found.item == selected);
+                place = place.map(|place| looked_at + place);
+                looked_at = self.ranked;
+            }
             self.select(place.unwrap_or(0));
         }
     }
 
     /// Call it after changes to `input`.
     pub fn update(&mut self) {
-        self.pattern = Pattern::new(self.input.text());
-        self.found.clear();
-        (self.selected, self.top) = (0, 0);
-        self.search(0);
+        let pattern = Pattern::new(self.input.text());
+        let old = std::mem::replace(&mut self.pattern, pattern);
+        (self.selected, self.top, self.ranked) = (0, 0, 0);
+        if self.pattern.narrows(&old) {
+            // Only what was found before can still fit.
+            let (matcher, pattern, items) = (&mut self.matcher, &self.pattern, &self.items);
+            self.found.retain_mut(|found| {
+                let item = &items[found.item];
+                let quality = matcher.quality(pattern, &item.title, &item.extra);
+                found.quality = quality.unwrap_or(found.quality);
+                quality.is_some()
+            });
+            self.rank(self.lines);
+        } else {
+            self.found.clear();
+            self.search(0);
+        }
     }
 
     /// Adds the items from `first` on that fit.
     fn search(&mut self, first: usize) {
         for (item, content) in self.items.iter().enumerate().skip(first) {
             let quality = (self.matcher).quality(&self.pattern, &content.title, &content.extra);
-            self.found
-                .extend(quality.map(|quality| Found { item, quality }));
+            let Some(quality) = quality else {
+                continue;
+            };
+            let new = Found {
+                item,
+                quality,
+                usage: content.usage,
+            };
+            let last = self.ranked.checked_sub(1).map(|last| &self.found[last]);
+            if last.is_some_and(|last| new.compare(last).is_lt()) {
+                self.ranked = 0;
+            }
+            self.found.push(new);
         }
-        let items = &self.items;
-        self.found.sort_by(|a, b| {
-            let group = |found: &Found| found.quality.kind.group();
-            let usage = |found: &Found| items[found.item].usage;
-            (group(b).cmp(&group(a)))
-                .then(usage(b).partial_cmp(&usage(a)).unwrap_or(Ordering::Equal))
-                .then(b.quality.cmp(&a.quality))
-                .then(a.item.cmp(&b.item))
-        });
+        self.rank(self.lines);
+    }
+
+    /// Puts at least the first `count` in order. There can be very many, and
+    /// the user rarely looks at more than a few.
+    fn rank(&mut self, count: usize) {
+        if count.min(self.found.len()) <= self.ranked {
+            return;
+        }
+        // Twice as many each time, so that going through all is fast too.
+        let count = count.max(2 * self.ranked).min(self.found.len());
+        let rest = &mut self.found[self.ranked..];
+        let wanted = count - self.ranked;
+        if wanted < rest.len() {
+            rest.select_nth_unstable_by(wanted, Found::compare);
+        }
+        rest[..wanted].sort_unstable_by(Found::compare);
+        self.ranked = count;
     }
 
     pub fn len(&self) -> usize {
@@ -94,6 +151,11 @@ impl Menu {
 
     pub fn found(&self) -> usize {
         self.found.len()
+    }
+
+    /// An item, by its index in the order they were added.
+    pub fn item(&self, index: usize) -> &Item {
+        &self.items[index]
     }
 
     /// The index of the selected item, in the order they were added.
@@ -126,6 +188,7 @@ impl Menu {
         self.selected = place.min(self.found.len().saturating_sub(1));
         let highest = (self.selected + 1).saturating_sub(self.lines);
         self.top = self.top.clamp(highest, self.selected);
+        self.rank(self.top + self.lines);
     }
 
     /// To the next one, or from the last to the first.
@@ -165,6 +228,7 @@ impl Menu {
         if !visible.is_empty() {
             self.selected = self.selected.clamp(visible.start, visible.end - 1);
         }
+        self.rank(visible.end);
     }
 }
 
@@ -186,7 +250,8 @@ mod tests {
         }
     }
 
-    fn found(menu: &Menu) -> Vec<&str> {
+    fn found(menu: &mut Menu) -> Vec<&str> {
+        menu.rank(usize::MAX);
         let found = menu.found.iter();
         found.map(|found| &*menu.items[found.item].title).collect()
     }
@@ -200,15 +265,15 @@ mod tests {
     #[test]
     fn sorts_by_fit_and_then_by_order() {
         let mut menu = menu(&["xaxb", "zab", "b ab", "ab", "c ab", "no", "abc"]);
-        assert_eq!(found(&menu).len(), 7);
+        assert_eq!(found(&mut menu).len(), 7);
         search(&mut menu, "ab");
         let expected = ["ab", "abc", "b ab", "c ab", "zab", "xaxb"];
-        assert_eq!(found(&menu), expected);
+        assert_eq!(found(&mut menu), expected);
         search(&mut menu, "nothing");
         assert_eq!((menu.found(), menu.selected()), (0, None));
         assert!(menu.visible().is_empty());
         search(&mut menu, "");
-        assert_eq!(found(&menu)[0], "xaxb");
+        assert_eq!(found(&mut menu)[0], "xaxb");
     }
 
     #[test]
@@ -219,10 +284,10 @@ mod tests {
             item("My Files", 2.0),
             item("Profile", 9.0),
         ]);
-        assert_eq!(found(&menu), ["Profile", "My Files", "Files"]);
+        assert_eq!(found(&mut menu), ["Profile", "My Files", "Files"]);
         // But not if it fits much worse.
         search(&mut menu, "file");
-        assert_eq!(found(&menu), ["My Files", "Files", "Profile"]);
+        assert_eq!(found(&mut menu), ["My Files", "Files", "Profile"]);
     }
 
     #[test]
@@ -261,6 +326,49 @@ mod tests {
         assert!(menu.at(0).is_none());
     }
 
+    /// Typing on only looks at what was found before, and only the first are put
+    /// in order. Neither may change the result.
+    #[test]
+    fn finds_the_same_in_small_steps() {
+        let words = ["ab", "b a", "Cab", "bAc", "acb ab", "c", "aXb", "x abc"];
+        let title = |i: usize| format!("{} {}", words[i % 8], words[i / 8 % 8]);
+        let items = (0..64).map(|i| Item {
+            extra: vec![title(i * 7), title(i * 5)],
+            ..item(&title(i), (i % 3) as f64)
+        });
+        let items: Vec<Item> = items.collect();
+        for query in ["abc", "ab c", "b  a x", " c ab", "xbab"] {
+            let mut typed = Menu::new(3);
+            typed.add(items[..20].to_vec());
+            for (index, char) in query.char_indices() {
+                typed.input.insert(char.encode_utf8(&mut [0; 4]));
+                typed.update();
+                if index == 1 {
+                    typed.add(items[20..].to_vec());
+                }
+
+                let known = if index < 1 { 20 } else { 64 };
+                let mut whole = Menu::new(100);
+                whole.input.insert(&query[..index + 1]);
+                whole.update();
+                whole.add(items[..known].to_vec());
+                let expected: Vec<_> = whole.found.iter().map(|f| (f.item, f.quality)).collect();
+                assert_eq!(whole.ranked, expected.len());
+                assert!(whole.found.is_sorted_by(|a, b| a.compare(b).is_lt()));
+
+                let mut seen = Vec::new();
+                for place in 0..typed.found() {
+                    typed.select(place);
+                    let found = typed.found[place];
+                    seen.push((found.item, found.quality));
+                    assert_eq!(typed.selected(), Some(found.item));
+                }
+                assert_eq!(seen, expected, "{query:?} after {index}");
+                typed.first();
+            }
+        }
+    }
+
     #[test]
     fn late_items_keep_the_selection() {
         let mut menu = menu(&["xa", "xxa"]);
@@ -271,7 +379,7 @@ mod tests {
         menu.next();
         assert_eq!(menu.selected(), Some(0));
         menu.add([item("a", 0.0)]);
-        assert_eq!(found(&menu), ["a", "ab", "xa", "xxa"]);
+        assert_eq!(found(&mut menu), ["a", "ab", "xa", "xxa"]);
         assert_eq!(menu.selected(), Some(0));
     }
 }

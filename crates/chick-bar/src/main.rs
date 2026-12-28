@@ -18,6 +18,7 @@ use std::ffi::OsString;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::Duration;
 
 use chick_common::config::load_file;
@@ -100,6 +101,7 @@ impl Settings {
 
 impl Bar {
     fn new(ui: &Ui<Self>, config_path: PathBuf, settings: Settings) -> Self {
+        let bus = Rc::default();
         let mut modules = Vec::new();
         // Modules may be in several places. `None` stands for broken ones.
         let mut started: HashMap<String, Option<usize>> = HashMap::new();
@@ -107,7 +109,7 @@ impl Bar {
         let mut start = |name: &String| {
             let place = started.entry(name.clone()).or_insert_with(|| {
                 let index = modules.len();
-                match modules::start(name, index, config, ui) {
+                match modules::start(name, index, config, ui, &bus) {
                     Ok(module) => {
                         modules.push(module);
                         Some(index)

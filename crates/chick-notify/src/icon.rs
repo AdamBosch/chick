@@ -52,11 +52,8 @@ fn decode(image: RawImage) -> Option<RgbaImage> {
     // The last row may leave out the unused bytes at its end.
     let needed = stride * (height as usize - 1) + row;
     let data = image.data.get(..needed)?;
-    let pixels: Vec<u8> = data
-        .chunks(stride)
-        .flat_map(|r| &r[..row])
-        .copied()
-        .collect();
+    let rows: Vec<&[u8]> = data.chunks(stride).map(|bytes| &bytes[..row]).collect();
+    let pixels = rows.concat();
     if image.has_alpha {
         RgbaImage::from_raw(width, height, pixels)
     } else {

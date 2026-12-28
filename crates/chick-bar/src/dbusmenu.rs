@@ -8,7 +8,7 @@ use chick_ui::markup;
 use zbus::message::Type;
 use zbus::{Connection, MatchRule, OwnedVariant, Variant};
 
-use crate::bus::{self, Bus, Place, Values, Watcher, get};
+use crate::bus::{self, Bus, Place, Values, Watcher, Worker, get};
 
 const INTERFACE: &str = "com.canonical.dbusmenu";
 const LONGEST_LABEL: usize = 200;
@@ -44,7 +44,12 @@ pub enum Mark {
 type Node = (i32, Values, Vec<OwnedVariant>);
 
 /// Sends the menu now, and whenever it changes.
-pub fn follow(service: &str, path: &str, menus: Sender<Option<Vec<Entry>>>) -> io::Result<Watcher> {
+pub fn follow(
+    worker: &Worker,
+    service: &str,
+    path: &str,
+    menus: Sender<Option<Vec<Entry>>>,
+) -> io::Result<Watcher> {
     let signals = MatchRule::builder()
         .msg_type(Type::Signal)
         .sender(service.to_owned())
@@ -69,7 +74,7 @@ pub fn follow(service: &str, path: &str, menus: Sender<Option<Vec<Entry>>>) -> i
             bus::ask(connection, place, "GetLayout", &(0, -1, all)).await?;
         Ok(Some(parse(root)))
     };
-    bus::watch(Bus::Session, service, signals, menus, read)
+    bus::watch(worker, Bus::Session, service, signals, menus, read)
 }
 
 /// Tells a program that something was chosen.

@@ -56,7 +56,7 @@ timeout = 5              # seconds, 0 is never, which is the default for critica
 ```
 
 ## Decisions
-- `Store` (`store.rs`) holds everything about notifications and is shared by two threads. The D-Bus thread of `zbus` changes it and pings the event loop. The main thread then makes the screen, the timer and the D-Bus signals follow it in `sync`.
+- `Store` (`store.rs`) holds everything about notifications and is shared by two threads. The D-Bus thread (`service.rs`) changes it and pings the event loop. The main thread then makes the screen and the timer follow it in `sync`, and wakes the D-Bus thread, which sends the signals that are in the store.
 - Commands use a D-Bus interface of our own, `org.chick.Notify` at `/org/chick/Notify`, on the same bus name. Its property `DoNotDisturb` announces changes, so `chick-bar` can show it.
 - All notifications share one surface, so the gaps between them also catch clicks.
 - Critical ones come first, then the newest. The first is the closest to the edge of the screen.
@@ -74,6 +74,8 @@ timeout = 5              # seconds, 0 is never, which is the default for critica
 On 2026-12-26, seen in a headless mango with `notify-send`: all urgencies, icons by name (PNG, SVG and symbolic) and by path, markup, progress, buttons, the count of hidden ones, do-not-disturb, expiry, `history`, `invoke`, the bottom position, and scales 1 and 1.5. While idle with a notification on screen it used no CPU, and about 33 MB of memory (debug build).
 
 On the same day, on the live mango session with two monitors, in place of mako for under a minute: it took over the D-Bus name, showed up on the focused monitor (`HDMI-A-1`), the user clicked "It works" with a real mouse, `notify-send` got that action, it exited cleanly, and mako could take over again. The release build used about 15 MB of memory.
+
+On 2026-12-28, seen in a headless sway: urgencies, markup, progress and buttons looked the same as before the D-Bus work moved to one thread. A release build had 2 threads (4 before), and replacing a notification took about 1.4 ms of CPU time.
 
 Activation, seen in a headless mango with a virtual pointer and two test windows: the token of a click moved the focus to the other window, and a made-up token did not. Not tried with real programs, which must support the signal themselves.
 
