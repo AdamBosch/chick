@@ -345,7 +345,11 @@ impl State {
             }
             Action::MoveToWorkspace(target) => {
                 let index = self.workspace_index(target)?;
-                self.workspaces.move_focused_to(index, &self.options);
+                if self.config.workspaces.follow_window {
+                    self.workspaces.follow_focused_to(index, &self.options);
+                } else {
+                    self.workspaces.move_focused_to(index, &self.options);
+                }
             }
             Action::Layout(target) => {
                 let workspace = self.workspaces.active_mut();

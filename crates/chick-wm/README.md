@@ -74,6 +74,8 @@ With the mouse, which cannot be changed yet apart from `mod`:
 
 On a touchpad, a swipe with three fingers to the left goes to the next workspace that has windows, and to the right to the previous one. Empty ones are skipped, unlike with `workspace next` and `previous`. `swipe_distance` in `[input.touchpad]` says how far the fingers have to go, and 0 turns it off.
 
+`move-to-workspace` leaves you where you are. With `follow_window = true` under `[workspaces]`, you go to the other workspace together with the window.
+
 Dialogs and windows with a fixed size float by themselves. `[[rules]]` in the config change how certain windows open.
 
 Scratchpads hold windows that are hidden until they are needed. The one without a name takes any window with `move-to-scratchpad`, and shows them one at a time. Those with a name belong to a program, which `toggle-scratchpad NAME` also starts.
