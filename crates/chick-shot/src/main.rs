@@ -193,7 +193,7 @@ fn take(options: &Options) -> Result<Option<Picture>, Box<dyn Error>> {
     let sources: Vec<Source> = outputs.iter().map(Source::Output).collect();
     let pictures = capturer.capture(&sources, options.pointer)?;
     let shots = outputs.iter().zip(pictures);
-    let shots: Vec<Shot> = shots
+    let mut shots: Vec<Shot> = shots
         .map(|(output, picture)| Shot {
             area: output.area,
             picture,
@@ -208,7 +208,11 @@ fn take(options: &Options) -> Result<Option<Picture>, Box<dyn Error>> {
         },
         _ => Region::around(shots.iter().map(|shot| shot.area)),
     };
-    let picture = region.and_then(|region| compose(&shots, region));
+    let picture = region.and_then(|region| match &shots[..] {
+        // Nothing to cut off, so without a copy.
+        [shot] if shot.area == region => shots.pop().map(|shot| shot.picture),
+        _ => compose(&shots, region),
+    });
     let picture = picture.ok_or("the region is not on any output, or too large")?;
     Ok(Some(picture))
 }
