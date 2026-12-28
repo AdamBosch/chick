@@ -13,11 +13,11 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::Instant;
 
 use calloop::RegistrationToken;
-use calloop::channel::{Event, channel};
+use calloop::channel::Event;
 use calloop::ping::make_ping;
 use calloop::signals::{Signal, Signals};
 use calloop::timer::{TimeoutAction, Timer};
@@ -63,8 +63,6 @@ struct Notify {
     settings: Settings,
     fonts: Fonts,
     shared: Arc<Shared>,
-    /// To the thread that sends D-Bus signals.
-    signals: mpsc::Sender<store::Signal>,
     /// Without it, programs may not get the focus.
     activation: Option<Activation>,
     stack: Stack,
@@ -102,14 +100,11 @@ impl Notify {
     /// Makes the screen, the timer and the other programs follow the store.
     /// Call it after every change.
     fn sync(&mut self, ui: &mut Ui<Self>) {
-        let (visible, deadline, signals) = {
-            let mut store = self.shared.store();
-            (store.visible(), store.next_deadline(), store.take_signals())
+        let (visible, deadline) = {
+            let store = self.shared.store();
+            (store.visible(), store.next_deadline())
         };
-        for signal in signals {
-            // The thread only ends with the program.
-            let _ = self.signals.send(signal);
-        }
+        self.shared.send_signals();
         self.set_timer(ui, deadline);
 
         let Settings { config, theme } = &self.settings;
@@ -387,25 +382,7 @@ fn run(config: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
         let store = Store::new(settings.config.rules());
         let shared = Arc::new(Shared::new(store, settings.loader(), changed));
         // Last, because programs send notifications as soon as it has the name.
-        let connection = service::start(&shared)?;
-
-        // Threads, because writing to the bus may block.
-        let (signals, to_send) = mpsc::channel();
-        let sender = connection.clone();
-        let send = move || {
-            for signal in to_send {
-                service::send(&sender, signal);
-            }
-        };
-        (std::thread::Builder::new().name("signals".into())).spawn(send)?;
-
-        let (lost, on_lost) = channel::<()>();
-        let watch = move || {
-            zbus::block_on(connection.closed());
-            // Dropping it is the message.
-            drop(lost);
-        };
-        (std::thread::Builder::new().name("bus".into())).spawn(watch)?;
+        let on_lost = service::start(&shared)?;
         ui.loop_handle()
             .insert_source(on_lost, |event, (), state| {
                 if let Event::Closed = event {
@@ -420,7 +397,6 @@ fn run(config: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
             settings,
             fonts,
             shared,
-            signals,
             activation: Activation::new(ui),
             stack: Stack::default(),
             surface: None,

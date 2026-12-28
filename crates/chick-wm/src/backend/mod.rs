@@ -60,6 +60,14 @@ impl Backend {
         }
     }
 
+    /// For one output, or for all of them.
+    pub fn queue_redraw_on(&mut self, output: Option<&Output>) {
+        match output {
+            Some(output) => self.queue_redraw_of(output),
+            None => self.queue_redraw(),
+        }
+    }
+
     /// Whether this cursor is part of the picture. In a window, the compositor around
     /// it draws the ones that have a name.
     pub fn draws(&self, cursor: &CursorImageStatus) -> bool {

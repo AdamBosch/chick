@@ -54,6 +54,21 @@ impl Text {
     fn set(&mut self, text: &str) {
         self.lower.clear();
         self.starts.clear();
+        // Nearly all texts, and much faster than the general way.
+        if text.is_ascii() {
+            let lower = text
+                .bytes()
+                .map(|byte| char::from(byte.to_ascii_lowercase()));
+            self.lower.extend(lower);
+            let mut before = b' ';
+            self.starts.extend(text.bytes().map(|byte| {
+                let before = std::mem::replace(&mut before, byte);
+                byte.is_ascii_alphanumeric()
+                    && (!before.is_ascii_alphanumeric()
+                        || (before.is_ascii_lowercase() && byte.is_ascii_uppercase()))
+            }));
+            return;
+        }
         let mut before = ' ';
         for char in text.chars() {
             self.lower.push(lower(char));
@@ -70,6 +85,8 @@ impl Text {
 #[derive(Debug, Default)]
 pub struct Matcher {
     text: Text,
+    /// Where the characters of the last word are that was found.
+    positions: Vec<usize>,
 }
 
 impl Pattern {
@@ -85,26 +102,42 @@ impl Pattern {
     pub fn is_empty(&self) -> bool {
         self.whole.is_empty()
     }
+
+    /// Whether all that fits this one also fits `shorter`.
+    pub fn narrows(&self, shorter: &Self) -> bool {
+        // Every word then starts with one of the other, or is new.
+        self.whole.starts_with(&shorter.whole)
+    }
 }
 
 impl Matcher {
     /// Compares with a title, and with further fields for words that are not in
     /// it. `None` if it does not fit. Everything fits an empty pattern.
     pub fn quality(&mut self, pattern: &Pattern, title: &str, extra: &[String]) -> Option<Quality> {
-        self.text.set(title);
-        let whole = find(&pattern.whole, &self.text).map(|(quality, _)| quality);
+        if pattern.is_empty() {
+            return Some(Quality {
+                kind: Kind::Whole,
+                score: 0,
+            });
+        }
+        // Most titles do not fit, and this is much faster than looking closer.
+        let whole = if has_all(&pattern.whole, title) {
+            self.text.set(title);
+            self.find(&pattern.whole)
+        } else {
+            None
+        };
         if whole.is_some_and(|quality| quality.kind > Kind::Scattered) {
             return whole;
         }
         if pattern.words.is_empty() {
             return self.in_extra(&pattern.whole, extra).or(whole);
         }
-        let in_title: Vec<_> = (pattern.words.iter())
-            .map(|word| find(word, &self.text).map(|(quality, _)| quality))
-            .collect();
         let mut all: Option<Quality> = None;
-        for (word, quality) in pattern.words.iter().zip(in_title) {
-            let quality = match quality {
+        for word in &pattern.words {
+            // The last word may have been looked for in another field.
+            self.text.set(title);
+            let quality = match self.find(word) {
                 Some(quality) if quality.kind > Kind::Scattered => quality,
                 other => self.in_extra(word, extra).or(other)?,
             };
@@ -121,8 +154,10 @@ impl Matcher {
 
     fn in_extra(&mut self, word: &[char], extra: &[String]) -> Option<Quality> {
         let fits = extra.iter().any(|field| {
-            self.text.set(field);
-            find(word, &self.text).is_some_and(|(quality, _)| quality.kind >= Kind::WordStart)
+            has_all(word, field) && {
+                self.text.set(field);
+                (self.find(word)).is_some_and(|quality| quality.kind >= Kind::WordStart)
+            }
         });
         fits.then_some(Quality {
             kind: Kind::Extra,
@@ -134,22 +169,40 @@ impl Matcher {
     pub fn marks(&mut self, pattern: &Pattern, title: &str) -> Vec<bool> {
         self.text.set(title);
         let mut marks = vec![false; self.text.lower.len()];
-        let mut mark = |positions: Vec<usize>| positions.iter().for_each(|&p| marks[p] = true);
-        match find(&pattern.whole, &self.text) {
-            Some((quality, positions))
-                if quality.kind > Kind::Scattered || pattern.words.is_empty() =>
-            {
-                mark(positions);
-            }
-            _ => {
-                for word in &pattern.words {
-                    if let Some((_, positions)) = find(word, &self.text) {
-                        mark(positions);
-                    }
-                }
+        let whole = self.find(&pattern.whole);
+        if pattern.words.is_empty() || whole.is_some_and(|q| q.kind > Kind::Scattered) {
+            self.positions.iter().for_each(|&place| marks[place] = true);
+        } else {
+            for word in &pattern.words {
+                self.find(word);
+                self.positions.iter().for_each(|&place| marks[place] = true);
             }
         }
         marks
+    }
+
+    /// The best place for a word in the text. The positions of its characters
+    /// are in `positions`, which is empty if it does not fit.
+    fn find(&mut self, word: &[char]) -> Option<Quality> {
+        let Self { text, positions } = self;
+        positions.clear();
+        find(word, text, positions).map(|(kind, score)| Quality { kind, score })
+    }
+}
+
+/// Whether all characters are there in this order.
+fn has_all(word: &[char], text: &str) -> bool {
+    fn check(word: &[char], mut text: impl Iterator<Item = char>) -> bool {
+        word.iter().all(|&wanted| text.any(|char| char == wanted))
+    }
+    if text.is_ascii() {
+        let bytes = text.bytes();
+        check(
+            word,
+            bytes.map(|byte| char::from(byte.to_ascii_lowercase())),
+        )
+    } else {
+        check(word, text.chars().map(lower))
     }
 }
 
@@ -158,11 +211,9 @@ fn lower(char: char) -> char {
     char.to_lowercase().next().unwrap_or(char)
 }
 
-/// The best place for a word, with the positions of its characters.
-fn find(word: &[char], text: &Text) -> Option<(Quality, Vec<usize>)> {
-    let found = |kind, score, positions| Some((Quality { kind, score }, positions));
+fn find(word: &[char], text: &Text, positions: &mut Vec<usize>) -> Option<(Kind, i32)> {
     if word.is_empty() {
-        return found(Kind::Whole, 0, Vec::new());
+        return Some((Kind::Whole, 0));
     }
 
     let mut inside = None;
@@ -171,32 +222,39 @@ fn find(word: &[char], text: &Text) -> Option<(Quality, Vec<usize>)> {
         if !text.lower[start..].starts_with(word) {
             continue;
         }
-        let positions = || (start..start + word.len()).collect();
-        if word.len() == text.lower.len() {
-            return found(Kind::Whole, 0, positions());
+        let kind = if word.len() == text.lower.len() {
+            Kind::Whole
         } else if start == 0 {
-            return found(Kind::Start, 0, positions());
+            Kind::Start
         } else if text.starts[start] {
-            return found(Kind::WordStart, 0, positions());
-        }
-        inside.get_or_insert(start);
+            Kind::WordStart
+        } else {
+            inside.get_or_insert(start);
+            continue;
+        };
+        positions.extend(start..start + word.len());
+        return Some((kind, 0));
     }
-    let end = scattered_end(word, &text.lower);
-    // Without this, no kind can fit.
-    end?;
 
     let starts = (0..text.lower.len()).filter(|&index| text.starts[index]);
-    if let Some(positions) = in_order(word, starts, &text.lower) {
-        return found(Kind::Initials, 0, positions);
+    if in_order(word, starts, &text.lower, positions) {
+        return Some((Kind::Initials, 0));
     }
+    positions.clear();
     if let Some(start) = inside {
-        return found(Kind::Inside, 0, (start..start + word.len()).collect());
+        positions.extend(start..start + word.len());
+        return Some((Kind::Inside, 0));
     }
 
+    let fits = in_order(word, 0..text.lower.len(), &text.lower, positions);
+    let end = positions.last().map_or(0, |last| last + 1);
+    positions.clear();
+    if !fits {
+        return None;
+    }
     // Going back from the end gives a shorter piece than the first try.
-    let mut positions = Vec::with_capacity(word.len());
     let mut rest = word.iter().rev().peekable();
-    for index in (0..end?).rev() {
+    for index in (0..end).rev() {
         if rest.next_if(|&&char| char == text.lower[index]).is_some() {
             positions.push(index);
         }
@@ -205,30 +263,20 @@ fn find(word: &[char], text: &Text) -> Option<(Quality, Vec<usize>)> {
     let length = positions.last()? - positions.first()? + 1;
     let starts = positions.iter().filter(|&&p| text.starts[p]).count();
     let score = 2 * starts as i32 - (length - word.len()) as i32;
-    found(Kind::Scattered, score, positions)
+    Some((Kind::Scattered, score))
 }
 
-/// The position after the last character, if all are there in order.
-fn scattered_end(word: &[char], text: &[char]) -> Option<usize> {
-    let mut word = word.iter().peekable();
-    for (index, char) in text.iter().enumerate() {
-        word.next_if_eq(&char);
-        if word.peek().is_none() {
-            return Some(index + 1);
-        }
-    }
-    None
-}
-
+/// Whether the characters are at some of these places, in order. Adds those
+/// places to `positions`.
 fn in_order(
     word: &[char],
     places: impl Iterator<Item = usize>,
     text: &[char],
-) -> Option<Vec<usize>> {
+    positions: &mut Vec<usize>,
+) -> bool {
     let mut word = word.iter().peekable();
-    let fits = places.filter(|&place| word.next_if_eq(&&text[place]).is_some());
-    let positions: Vec<usize> = fits.collect();
-    word.peek().is_none().then_some(positions)
+    positions.extend(places.filter(|&place| word.next_if_eq(&&text[place]).is_some()));
+    word.peek().is_none()
 }
 
 #[cfg(test)]

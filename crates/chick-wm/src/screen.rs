@@ -13,11 +13,13 @@ use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::backend::GlobalId;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{IsAlive, Logical, Point};
+use smithay::wayland::seat::WaylandFocus;
 
 use chick_ipc::{OutputTarget, Step, Toward};
 
-use crate::blur::Backdrop;
+use crate::blur::{Backdrop, is_opaque};
 use crate::layout::{Full, Mode, Rect, arrange_screens, neighbour};
 use crate::motion::{Closing, Look, Motion, Seen, Switch};
 use crate::shapes::Border;
@@ -44,6 +46,8 @@ pub struct Screen {
     pub closing: Vec<Closing>,
     /// Behind windows that let something through.
     pub backdrop: Option<Backdrop>,
+    /// Whether what the backdrop shows may have changed since it was made.
+    pub backdrop_stale: bool,
     /// Set while clients wait to draw again.
     pub frame_timer: Option<RegistrationToken>,
 }
@@ -62,6 +66,10 @@ pub struct Placed {
     pub motion: Motion,
     /// `None` until it was drawn.
     pub seen: Option<Seen>,
+    /// Whether nothing can be seen through it.
+    pub opaque: bool,
+    /// Whether the window may have changed since `opaque` and `seen` were set.
+    pub stale: bool,
 }
 
 impl Placed {
@@ -100,6 +108,25 @@ impl Screen {
     pub fn has_fullscreen(&self) -> bool {
         let mut placed = self.placed.iter();
         placed.any(|placed| placed.mode == Mode::Full(Full::Fullscreen))
+    }
+
+    /// Also the windows of a workspace that is leaving.
+    fn all_placed_mut(&mut self) -> impl Iterator<Item = &mut Placed> {
+        let leaving = self.switch.iter_mut().flat_map(|s| &mut s.leaving);
+        self.placed.iter_mut().chain(leaving)
+    }
+
+    /// Finds out which windows let something through, if they changed.
+    pub fn update_opaque(&mut self) {
+        for placed in self.all_placed_mut() {
+            // X11 windows can get another size without drawing.
+            if (placed.stale || placed.window.is_x11())
+                && placed.can_be_seen()
+                && let Some(surface) = placed.window.wl_surface()
+            {
+                placed.opaque = is_opaque(&surface, placed.window.geometry());
+            }
+        }
     }
 
     /// The part for windows, in the space that all outputs share.
@@ -217,6 +244,7 @@ impl State {
             switch: None,
             closing: Vec::new(),
             backdrop: None,
+            backdrop_stale: true,
             frame_timer: None,
         });
         self.place_screens();
@@ -283,6 +311,43 @@ impl State {
             screen.rect = rect;
         }
         self.arrange();
+    }
+
+    /// Draws what shows a surface, which has no parent. A window that is hidden needs
+    /// nothing, and neither do the other outputs.
+    pub fn redraw_surface(&mut self, root: &WlSurface, window: Option<&Window>) {
+        if let Some(window) = window {
+            for screen in &self.screens {
+                if windows_on(&self.screens, screen).any(|placed| placed.window == *window) {
+                    self.backend.queue_redraw_of(&screen.output);
+                }
+            }
+        } else if let Some(layer) = self.layer_of(root) {
+            let output = layer.output.clone();
+            self.backend.queue_redraw_of(&output);
+        } else {
+            // A menu, a cursor or a lock screen.
+            self.backend.queue_redraw();
+        }
+    }
+
+    /// Something in the tree of this surface changed, so what is remembered about it is
+    /// old. Everything is if there is no surface.
+    pub fn forget_looks(&mut self, root: Option<&WlSurface>) {
+        let layer = root.and_then(|root| self.layer_of(root));
+        let output = layer.map(|layer| layer.output.clone());
+        for screen in &mut self.screens {
+            if root.is_none() || output.as_ref() == Some(&screen.output) {
+                screen.backdrop_stale = true;
+            }
+            if output.is_some() {
+                continue;
+            }
+            for placed in screen.all_placed_mut() {
+                let is_it = |root| placed.window.wl_surface().as_deref() == Some(root);
+                placed.stale |= root.is_none_or(is_it);
+            }
+        }
     }
 
     /// Lets everything visible on an output draw again.

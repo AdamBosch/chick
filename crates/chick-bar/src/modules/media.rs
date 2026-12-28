@@ -46,7 +46,7 @@ impl Media {
         Ok(Self {
             max_length: config.max_length,
             track: None,
-            watcher: bus::watch(Bus::Session, PREFIX, signals, tracks, read)?,
+            watcher: bus::watch(&slot.bus, Bus::Session, PREFIX, signals, tracks, read)?,
         })
     }
 }

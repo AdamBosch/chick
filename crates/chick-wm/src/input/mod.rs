@@ -16,8 +16,11 @@ use smithay::backend::input::{
     GestureSwipeUpdateEvent as _, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
     PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
 };
+use smithay::desktop::Window;
 use smithay::input::keyboard::{FilterResult, Keysym};
-use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
+use smithay::input::pointer::{
+    AxisFrame, ButtonEvent, MotionEvent, PointerHandle, RelativeMotionEvent,
+};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 
@@ -25,11 +28,18 @@ use crate::input::binds::Binds;
 use crate::input::constraint::Movement;
 use crate::input::swipe::Swipe;
 use crate::layout::{Mode, Rect, confine};
-use crate::state::State;
+use crate::state::{Found, Owner, State};
 use chick_ipc::{Action, Step, WorkspaceTarget};
 
 /// How far a wheel click scrolls, for mice that only report clicks.
 const PIXELS_PER_CLICK: f64 = 15.0;
+
+/// What the pointer is on.
+enum Target {
+    Window(Window),
+    Layer,
+    Other,
+}
 
 /// What a key does, if clients do not get it.
 enum Press {
@@ -232,14 +242,16 @@ impl State {
         }
     }
 
-    fn on_motion(&mut self, location: Point<f64, Logical>, time: u32) {
-        let Some(pointer) = self.seat.get_pointer() else {
-            return;
-        };
+    fn on_motion(
+        &mut self,
+        pointer: &PointerHandle<Self>,
+        location: Point<f64, Logical>,
+        time: u32,
+    ) {
         // Clients do not see the pointer while it drags a window.
-        let under = match self.drag {
-            Some(_) => None,
-            None => self.surface_under(location),
+        let (under, target) = match self.drag {
+            Some(_) => (None, Target::Other),
+            None => self.target_at(location),
         };
         // After an action, the focus can be on another window than the one below
         // the pointer. That lasts until the pointer really moves.
@@ -253,9 +265,9 @@ impl State {
         pointer.motion(self, under, &event);
         pointer.frame(self);
         if self.drag.is_some() {
-            self.drag_motion();
+            self.follow_drag();
         } else if moved && !pointer.is_grabbed() {
-            self.hover(location);
+            self.hover(location, target);
         }
         if moved && self.backend.draws(&self.cursor) {
             for screen in &self.screens {
@@ -267,21 +279,39 @@ impl State {
         }
     }
 
+    fn target_at(&self, location: Point<f64, Logical>) -> (Option<Found>, Target) {
+        let Some((found, owner)) = self.under(location) else {
+            return (None, Target::Other);
+        };
+        let target = match owner {
+            Owner::Window(placed) => Target::Window(placed.window.clone()),
+            Owner::Layer(_) => Target::Layer,
+            Owner::Menu | Owner::Lock => Target::Other,
+        };
+        (found, target)
+    }
+
     /// Focuses the window under the pointer when it gets there.
-    fn hover(&mut self, location: Point<f64, Logical>) {
-        self.enter_output(location);
-        if self.layer_under(location).is_some() {
-            // Coming back from there counts as getting to the window.
-            self.hovered = None;
+    fn hover(&mut self, location: Point<f64, Logical>, mut target: Target) {
+        if self.enter_output(location) {
+            // Windows can have another place now.
+            target = self.target_at(location).1;
+        }
+        let window = match target {
+            Target::Window(window) => window,
+            Target::Layer => {
+                // Coming back from there counts as getting to the window.
+                self.hovered = None;
+                return;
+            }
+            Target::Other => return,
+        };
+        if self.hovered.as_ref() == Some(&window) {
             return;
         }
-        let Some(placed) = self.placed_under(location) else {
+        let Some(placed) = self.placed().find(|placed| placed.window == window) else {
             return;
         };
-        if self.hovered.as_ref() == Some(&placed.window) {
-            return;
-        }
-        let window = placed.window.clone();
         // Focusing a window that is partly off-screen would scroll it, and bring
         // the next one below the pointer, and so on.
         let area = self.screen_with(&window).map(|screen| screen.global_area());
@@ -295,18 +325,20 @@ impl State {
     }
 
     /// Focuses an output when the pointer gets there, even if it has no windows.
-    fn enter_output(&mut self, location: Point<f64, Logical>) {
-        let output = self.screen_at(location).map(|s| s.output.clone());
-        if self.pointer_output == output {
-            return;
+    /// Returns whether it is another one.
+    fn enter_output(&mut self, location: Point<f64, Logical>) -> bool {
+        let output = self.screen_at(location).map(|s| &s.output);
+        if self.pointer_output.as_ref() == output {
+            return false;
         }
-        self.pointer_output = output;
+        self.pointer_output = output.cloned();
         // Coming back counts as getting to a window.
         self.hovered = None;
         let menu_open = self.seat.get_keyboard().is_some_and(|k| k.is_grabbed());
         if self.config.input.focus_follows_mouse && !menu_open {
             self.focus_output_of_pointer();
         }
+        true
     }
 
     fn focus_output_of_pointer(&mut self) {
@@ -320,7 +352,7 @@ impl State {
     }
 
     /// `raise` also puts a floating window on top.
-    fn focus(&mut self, window: &smithay::desktop::Window, raise: bool) {
+    fn focus(&mut self, window: &Window, raise: bool) {
         let focused = self.workspaces.active().focused() != Some(window)
             && self.workspaces.focus_window(window);
         if raise {

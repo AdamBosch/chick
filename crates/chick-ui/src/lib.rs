@@ -110,6 +110,8 @@ pub mod icon;
 mod input;
 pub mod markup;
 mod output;
+pub mod resize;
+mod rows;
 mod scale;
 mod surface;
 mod text;

@@ -3,12 +3,21 @@
 
 use std::path::Path;
 
-use image::imageops::FilterType;
+use chick_ui::resize::{View, resize};
+use image::metadata::Orientation;
 use image::{DynamicImage, GenericImageView, ImageDecoder, ImageReader, ImageResult, RgbaImage};
 
 use crate::config::Mode;
 
 type Size = (u32, u32);
+
+/// An image as it is in the file.
+pub struct Decoded {
+    /// With 8 bits for each colour.
+    image: DynamicImage,
+    /// How to turn it to be upright.
+    orientation: Orientation,
+}
 
 /// An image at its final size, and where its top-left corner goes.
 #[derive(Debug, PartialEq)]
@@ -17,52 +26,84 @@ pub struct Placed {
     pub position: Size,
 }
 
-/// Reads an image file, turned the way its metadata says.
-pub fn load(path: &Path) -> ImageResult<DynamicImage> {
+/// Reads an image file.
+pub fn load(path: &Path) -> ImageResult<Decoded> {
     // Go by the content, since file names are often wrong.
     let reader = ImageReader::open(path)?.with_guessed_format()?;
     let mut decoder = reader.into_decoder()?;
     let orientation = decoder.orientation()?;
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(orientation);
-    Ok(image)
+    let image = DynamicImage::from_decoder(decoder)?;
+    let image = if image.color().has_alpha() {
+        image.into_rgba8().into()
+    } else {
+        image.into_rgb8().into()
+    };
+    Ok(Decoded { image, orientation })
 }
 
 /// Fits an image to an output. The result never sticks out of the output.
 /// Neither size may contain a zero.
-pub fn place(image: DynamicImage, mode: Mode, output: Size) -> Placed {
-    let size = image.dimensions();
-    match mode {
-        Mode::Fill => {
-            let part = cover(size, output);
-            Placed {
-                pixels: resize(crop_middle(image, part), output),
-                position: (0, 0),
-            }
-        }
-        Mode::Fit => {
-            let inside = contain(size, output);
-            Placed {
-                pixels: resize(image, inside),
-                position: middle(output, inside),
-            }
-        }
+pub fn place(image: Decoded, mode: Mode, output: Size) -> Placed {
+    // Turned at the end, when there are fewer pixels.
+    let shape = image.turn_size(output);
+    let size = image.image.dimensions();
+    let (part, inside) = match mode {
+        Mode::Fill => (cover(size, shape), shape),
+        Mode::Fit => (size, contain(size, shape)),
         Mode::Centre => {
-            let part = (size.0.min(output.0), size.1.min(output.1));
-            Placed {
-                pixels: crop_middle(image, part).into_rgba8(),
-                position: middle(output, part),
-            }
+            let part = (size.0.min(shape.0), size.1.min(shape.1));
+            (part, part)
         }
-        Mode::Tile => {
-            let tile = image.into_rgba8();
-            Placed {
-                pixels: RgbaImage::from_fn(output.0, output.1, |x, y| {
-                    *tile.get_pixel(x % size.0, y % size.1)
-                }),
-                position: (0, 0),
-            }
+        Mode::Tile => (size, size),
+    };
+    let mut pixels = DynamicImage::from(image.cut(part, inside));
+    pixels.apply_orientation(image.orientation);
+    let mut pixels = pixels.into_rgba8();
+    if mode == Mode::Tile {
+        let size = pixels.dimensions();
+        let tile = pixels;
+        pixels = RgbaImage::from_fn(output.0, output.1, |x, y| {
+            *tile.get_pixel(x % size.0, y % size.1)
+        });
+    }
+    Placed {
+        position: middle(output, pixels.dimensions()),
+        pixels,
+    }
+}
+
+impl Decoded {
+    pub fn is_empty(&self) -> bool {
+        self.image.width() == 0 || self.image.height() == 0
+    }
+
+    /// From upright to how the file has it.
+    fn turn_size(&self, (width, height): Size) -> Size {
+        match self.orientation {
+            Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH => (height, width),
+            _ => (width, height),
         }
+    }
+
+    /// The `part` in the middle, stretched to `size`.
+    fn cut(&self, part: Size, size: Size) -> RgbaImage {
+        let start = middle(self.image.dimensions(), part);
+        let view = View {
+            pixels: self.image.as_bytes(),
+            channels: self.image.color().channel_count().into(),
+            width: self.image.width() as usize,
+            columns: start.0 as usize..(start.0 + part.0) as usize,
+            rows: start.1 as usize..(start.1 + part.1) as usize,
+        };
+        let pixels = if part == size {
+            view.to_rgba()
+        } else {
+            resize(&view, (size.0 as usize, size.1 as usize))
+        };
+        RgbaImage::from_raw(size.0, size.1, pixels).unwrap_or_default()
     }
 }
 
@@ -103,23 +144,6 @@ fn middle(outer: Size, inner: Size) -> Size {
     )
 }
 
-fn crop_middle(image: DynamicImage, part: Size) -> DynamicImage {
-    let size = image.dimensions();
-    if part == size {
-        return image;
-    }
-    let (x, y) = middle(size, part);
-    image.crop_imm(x, y, part.0, part.1)
-}
-
-fn resize(image: DynamicImage, size: Size) -> RgbaImage {
-    if image.dimensions() == size {
-        return image.into_rgba8();
-    }
-    let resized = image.resize_exact(size.0, size.1, FilterType::Lanczos3);
-    resized.into_rgba8()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,8 +152,12 @@ mod tests {
     const SCREEN: Size = (1920, 1080);
 
     /// Every pixel tells its own position.
-    fn numbered(width: u32, height: u32) -> DynamicImage {
-        RgbaImage::from_fn(width, height, |x, y| Rgba([x as u8, y as u8, 0, 255])).into()
+    fn numbered(width: u32, height: u32) -> Decoded {
+        let image = RgbaImage::from_fn(width, height, |x, y| Rgba([x as u8, y as u8, 0, 255]));
+        Decoded {
+            image: image.into(),
+            orientation: Orientation::NoTransforms,
+        }
     }
 
     fn at(placed: &Placed, x: u32, y: u32) -> (u8, u8) {
@@ -196,6 +224,59 @@ mod tests {
         assert_eq!(at(&placed, 0, 0), (0, 0));
         assert_eq!(at(&placed, 9, 9), (1, 0));
         assert_eq!(at(&placed, 3, 5), (3, 2));
+    }
+
+    #[test]
+    fn turns_like_the_image_crate() {
+        for exif in 1..=8 {
+            let orientation = Orientation::from_exif(exif).unwrap();
+            let mut expected = numbered(5, 3).image;
+            expected.apply_orientation(orientation);
+            let size = (expected.width(), expected.height());
+            let image = || Decoded {
+                orientation,
+                ..numbered(5, 3)
+            };
+            for (mode, output) in [
+                (Mode::Fill, size),
+                (Mode::Fit, size),
+                (Mode::Centre, (9, 9)),
+            ] {
+                let placed = place(image(), mode, output);
+                assert_eq!(placed.pixels.dimensions(), size, "{orientation:?} {mode:?}");
+                assert_eq!(
+                    placed.pixels,
+                    *expected.as_rgba8().unwrap(),
+                    "{orientation:?} {mode:?}"
+                );
+            }
+            let tiled = place(image(), Mode::Tile, (size.0 * 2, 1));
+            let row = &expected.as_bytes()[..size.0 as usize * 4];
+            assert_eq!(*tiled.pixels, row.repeat(2), "{orientation:?}");
+        }
+    }
+
+    #[test]
+    fn reads_all_kinds_of_pixels() {
+        let color = Rgba([200, 100, 50, 77]);
+        let image = DynamicImage::from(RgbaImage::from_pixel(3, 2, color));
+        let path = std::env::temp_dir().join(format!("chick-paper-{}.png", std::process::id()));
+        for image in [
+            image.to_luma8().into(),
+            image.to_luma_alpha8().into(),
+            image.to_rgb8().into(),
+            image.clone(),
+            image.to_luma16().into(),
+            image.to_luma_alpha16().into(),
+            image.to_rgb16().into(),
+            DynamicImage::from(image.to_rgba16()),
+        ] {
+            image.save(&path).unwrap();
+            let placed = place(load(&path).unwrap(), Mode::Centre, (9, 9));
+            assert_eq!(placed.pixels.dimensions(), (3, 2));
+            assert_eq!(placed.pixels, image.to_rgba8(), "{:?}", image.color());
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

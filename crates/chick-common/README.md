@@ -62,5 +62,4 @@ radius = 10
 ```
 
 ## Decisions
-- `serde_path_to_error` is used because `toml` alone reports the line but not the full key.
 - Live reload waits until a program needs it, since it has to fit that program's event loop.

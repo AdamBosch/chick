@@ -2,6 +2,7 @@
 
 use super::picture::Picture;
 use super::region::Region;
+use crate::rows;
 
 /// What an output showed.
 pub struct Shot {
@@ -66,11 +67,17 @@ pub fn compose(shots: &[Shot], region: Region) -> Option<Picture> {
         let own = shot.scale();
         let ratio = (own.0 / scale.0, own.1 / scale.1);
         let same = (ratio.0 - 1.0).abs() < 0.002 && (ratio.1 - 1.0).abs() < 0.002;
-        for row in first..last {
-            let source_y = i64::from(row) + y;
-            let pixels = result.row_mut(row, start, end);
-            for (column, pixel) in (i64::from(start)..).zip(pixels) {
-                let source_x = column + x;
+        let row_length = width as usize * 4;
+        let part = first as usize * row_length..last as usize * row_length;
+        rows::for_each(&mut result.pixels_mut()[part], row_length, |row, pixels| {
+            let source_y = i64::from(first) + row as i64 + y;
+            let pixels = &mut pixels.as_chunks_mut::<4>().0[start as usize..end as usize];
+            let source_x = i64::from(start) + x;
+            if same && let Some(source) = shot.picture.part(source_x, source_y, pixels.len()) {
+                pixels.copy_from_slice(source);
+                return;
+            }
+            for (source_x, pixel) in (source_x..).zip(pixels) {
                 *pixel = if same {
                     shot.picture.pixel(source_x, source_y)
                 } else {
@@ -80,7 +87,7 @@ pub fn compose(shots: &[Shot], region: Region) -> Option<Picture> {
                     smooth(&shot.picture, source_x, source_y)
                 };
             }
-        }
+        });
     }
     Some(result)
 }

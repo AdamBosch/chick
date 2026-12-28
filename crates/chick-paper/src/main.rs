@@ -111,7 +111,7 @@ impl Picture {
     fn load(key: &PictureKey) -> Option<Self> {
         let path = key.path.display();
         let image = match picture::load(&key.path) {
-            Ok(image) if image.width() > 0 && image.height() > 0 => image,
+            Ok(image) if !image.is_empty() => image,
             Ok(_) => {
                 tracing::error!("cannot show {path}: it is empty");
                 return None;

@@ -15,7 +15,6 @@ use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 use smithay::wayland::compositor::{TraversalAction, with_surface_tree_downward};
 use smithay::wayland::seat::WaylandFocus;
 
-use crate::blur::is_opaque;
 use crate::layout::Rect;
 use crate::screen::{Placed, Screen};
 use crate::shapes::Border;
@@ -173,8 +172,10 @@ pub struct Part {
 }
 
 /// Everything that a window shows, from front to back.
-fn parts(surface: &WlSurface, context: &ContextId<GlesTexture>) -> Vec<Part> {
+/// Also returns whether all of it was drawn already.
+fn parts(surface: &WlSurface, context: &ContextId<GlesTexture>) -> (Vec<Part>, bool) {
     let mut parts = Vec::new();
+    let mut complete = true;
     let view = |data: &RendererSurfaceStateUserData| data.lock().ok()?.view();
     with_surface_tree_downward(
         surface,
@@ -191,21 +192,26 @@ fn parts(surface: &WlSurface, context: &ContextId<GlesTexture>) -> Vec<Part> {
             let Some(data) = data.and_then(|data| data.lock().ok()) else {
                 return;
             };
-            if let (Some(view), Some(texture)) = (data.view(), data.texture(context.clone())) {
-                parts.push(Part {
-                    context: context.clone(),
-                    texture: texture.clone(),
-                    offset: *offset + view.offset,
-                    src: view.src,
-                    size: view.dst,
-                    scale: data.buffer_scale(),
-                    transform: data.buffer_transform(),
-                });
-            }
+            let Some(view) = data.view() else {
+                return;
+            };
+            let Some(texture) = data.texture(context.clone()) else {
+                complete = false;
+                return;
+            };
+            parts.push(Part {
+                context: context.clone(),
+                texture: texture.clone(),
+                offset: *offset + view.offset,
+                src: view.src,
+                size: view.dst,
+                scale: data.buffer_scale(),
+                transform: data.buffer_transform(),
+            });
         },
         |_, _, _| true,
     );
-    parts
+    (parts, complete)
 }
 
 impl Screen {
@@ -243,18 +249,21 @@ impl State {
         if !screen.is_moving() {
             return;
         }
+        // Other outputs only show it if it can reach into them.
+        let mut placed = screen.placed.iter();
+        let everywhere = placed.any(|p| p.loose && p.motion != Motion::default());
+        let target = (!everywhere).then(|| output.clone());
+        // What ends now can still need one more picture: a window that was only visible
+        // while it moved has to go.
         screen.settle(now);
-        if !screen.is_moving() {
-            return;
-        }
         if changed {
             // As soon as this picture is on the screen.
-            return self.backend.queue_redraw();
+            return self.backend.queue_redraw_on(target.as_ref());
         }
         // Nothing else says when it is time for the next one.
         let timer = Timer::from_duration(screen.frame());
-        let result = self.loop_handle.insert_source(timer, |_, (), state| {
-            state.backend.queue_redraw();
+        let result = self.loop_handle.insert_source(timer, move |_, (), state| {
+            state.backend.queue_redraw_on(target.as_ref());
             TimeoutAction::Drop
         });
         if let Err(error) = result {
@@ -269,11 +278,16 @@ impl State {
             return;
         };
         for placed in screen.placed.iter_mut().filter(|placed| placed.visible) {
+            if !placed.stale && placed.seen.is_some() && !placed.window.is_x11() {
+                continue;
+            }
             if let Some(surface) = placed.window.wl_surface() {
+                let (parts, complete) = parts(&surface, &context);
+                placed.stale = !complete;
                 placed.seen = Some(Seen {
-                    parts: parts(&surface, &context),
+                    parts,
                     geometry: placed.window.geometry(),
-                    opaque: is_opaque(&surface, placed.window.geometry()),
+                    opaque: placed.opaque,
                 });
             }
         }

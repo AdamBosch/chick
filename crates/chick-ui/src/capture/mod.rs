@@ -47,7 +47,7 @@ use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_han
 
 pub use compose::{Shot, compose};
 pub use picture::Picture;
-use picture::{ReadPixel, choose_format, reader};
+use picture::{ReadPixels, choose_format, reader};
 pub use region::Region;
 
 /// How long the compositor may take. An output that is off, for example, may
@@ -398,7 +398,7 @@ struct Frame {
     buffer: WlBuffer,
     pool: RawPool,
     size: (u32, u32),
-    read: ReadPixel,
+    read: ReadPixels,
     opaque: bool,
 }
 

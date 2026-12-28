@@ -1,0 +1,4 @@
+# Packs the tables that the loader needs, which makes every program about 5% smaller.
+# The programs then need glibc 2.36 or newer.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))']
+rustflags = ["-Clink-arg=-Wl,-z,pack-relative-relocs"]

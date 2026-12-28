@@ -18,6 +18,8 @@ pub struct Drag {
     button: u32,
     start: Point<f64, Logical>,
     kind: Kind,
+    /// Whether the pointer moved since the window followed it.
+    moved: bool,
 }
 
 enum Kind {
@@ -144,6 +146,7 @@ impl State {
             button,
             start,
             kind,
+            moved: false,
         });
         // The pointer leaves the client, which then has no say in the cursor.
         self.leave_clients();
@@ -164,8 +167,25 @@ impl State {
         pointer.frame(self);
     }
 
-    /// The pointer moved during a drag.
-    pub(super) fn drag_motion(&mut self) {
+    /// The pointer moved during a drag. A mouse can tell that far more often than the
+    /// screen shows it, so the window only follows before the next picture.
+    pub(super) fn follow_drag(&mut self) {
+        if let Some(drag) = &mut self.drag {
+            drag.moved = true;
+            self.backend.queue_redraw();
+        }
+    }
+
+    /// Lets the window catch up with the pointer.
+    pub fn finish_drag_motion(&mut self) {
+        if let Some(drag) = &mut self.drag
+            && std::mem::take(&mut drag.moved)
+        {
+            self.drag_motion();
+        }
+    }
+
+    fn drag_motion(&mut self) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -205,7 +225,7 @@ impl State {
         if !possible {
             self.end_drag();
         }
-        self.arrange();
+        self.arrange_windows();
     }
 
     /// Moves a window to the output at this position. Returns whether it was on
@@ -223,6 +243,7 @@ impl State {
     }
 
     fn drop_window(&mut self) {
+        self.finish_drag_motion();
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

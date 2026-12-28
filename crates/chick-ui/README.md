@@ -48,6 +48,7 @@ cargo run -p chick-ui --example gallery
 - `ui.last_press()` and `ui.last_key_press()` have the seat and serial of the last click and key, for protocols such as `xdg-activation-v1`.
 - `markup` cleans text from other programs and reads its simple HTML-like markup into spans.
 - `icon` finds and decodes icons by name (icon themes) or path. Turn on the feature `icons` for it. It reads files, so use it on a thread. `Loader::named_in` also looks in a directory that a program brings along.
+- `resize` stretches pictures quickly, on several threads if they are large.
 - `capture` takes pictures of outputs and windows, and puts them together. Turn on the feature `capture` for it. It has its own Wayland connection and waits for the compositor, so use it before `run` or on a thread.
 - Import `calloop`, `client` and `protocols` from `chick_ui`, so that the versions match.
 - `KeyboardEvent` has no `Debug`, to keep passwords out of logs. The toolkit clears its own copy of the text. Programs that take passwords must clear `Key::text` themselves.
@@ -57,6 +58,8 @@ cargo run -p chick-ui --example gallery
 - Session lock: `ui.lock_session()`, then `ui.lock_surface(output)` for every output, then `App::locked`. Only `ui.unlock_session()` unlocks, and it ends the program. If a lock surface cannot be drawn, that is logged and does not end the program, because then nothing could unlock.
 - Layer-shell is required once a program asks for a surface: `run` then returns `Error::Unsupported`. Without fractional scaling, whole scales are used. Without cursor-shape, the cursor theme is used.
 - Every frame is drawn in full. There is no damage tracking.
+- Icon themes are remembered for five seconds (`REMEMBER`), so a launcher does not search the disk for each icon, and a daemon still notices new ones.
+- Release builds use `opt-level = "s"`, and 3 only for the crates listed in the root `Cargo.toml`. The level of the program itself also counts for the code it uses, so measure in a whole program.
 - Icons are behind a feature, because `resvg` and `image` bring in many crates. Decoding other image files is left to the programs.
 - Key repeat is our own. `smithay-client-toolkit` 0.21.1 panics if a keyboard is unplugged while its repeat timer is pending.
 - `cosmic-text` 0.19 leaves a space at the start of a shortened last line. `text.rs` hides it.

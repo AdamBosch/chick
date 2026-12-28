@@ -4,12 +4,15 @@ use std::io::{BufRead, BufReader, Read};
 
 use crate::menu::Item;
 
-/// As it came, because it need not be valid text.
-pub type Raw = Vec<u8>;
+pub struct Line {
+    pub item: Item,
+    /// As it came, if it is not valid text.
+    pub raw: Option<Vec<u8>>,
+}
 
 /// Reads all lines and passes them on in groups, so that a slow program does
 /// not hold up the window. Stops when `send` returns `false`.
-pub fn read(input: impl Read, mut send: impl FnMut(Vec<(Raw, Item)>) -> bool) {
+pub fn read(input: impl Read, mut send: impl FnMut(Vec<Line>) -> bool) {
     let mut input = BufReader::with_capacity(1 << 16, input);
     let mut group = Vec::new();
     loop {
@@ -37,7 +40,7 @@ pub fn read(input: impl Read, mut send: impl FnMut(Vec<(Raw, Item)>) -> bool) {
 }
 
 /// An icon can follow after `\0icon\x1f`, as in rofi and fuzzel.
-fn parse(mut line: Vec<u8>) -> (Raw, Item) {
+fn parse(mut line: Vec<u8>) -> Line {
     let mut icon = String::new();
     if let Some(end) = line.iter().position(|&byte| byte == 0) {
         let options = String::from_utf8_lossy(&line[end + 1..]).into_owned();
@@ -49,19 +52,26 @@ fn parse(mut line: Vec<u8>) -> (Raw, Item) {
         }
         line.truncate(end);
     }
+    let (title, raw) = match String::from_utf8(line) {
+        Ok(title) => (title, None),
+        Err(error) => {
+            let title = String::from_utf8_lossy(error.as_bytes()).into_owned();
+            (title, Some(error.into_bytes()))
+        }
+    };
     let item = Item {
-        title: String::from_utf8_lossy(&line).into_owned(),
+        title,
         icon,
         ..Item::default()
     };
-    (line, item)
+    Line { item, raw }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn read_all(input: &[u8]) -> Vec<(Raw, Item)> {
+    fn read_all(input: &[u8]) -> Vec<Line> {
         let mut all = Vec::new();
         read(input, |group| {
             all.extend(group);
@@ -74,7 +84,7 @@ mod tests {
     fn reads_lines() {
         let titles = |input: &[u8]| -> Vec<String> {
             let lines = read_all(input).into_iter();
-            lines.map(|(_, item)| item.title).collect()
+            lines.map(|line| line.item.title).collect()
         };
         assert_eq!(titles(b"a\n\nb c\n"), ["a", "", "b c"]);
         assert_eq!(titles(b"a\nb"), ["a", "b"]);
@@ -86,11 +96,12 @@ mod tests {
     #[test]
     fn keeps_odd_bytes_and_reads_icons() {
         let lines = read_all(b"\xff\t\na\0icon\x1fpic\nb\0meta\x1fx\x1ficon\x1f/p.png\nc\0icon");
-        assert_eq!(lines[0].0, b"\xff\t");
-        assert_eq!(lines[0].1.title, "\u{fffd}\t");
-        let icon = |index: usize| (lines[index].0.as_slice(), lines[index].1.icon.as_str());
-        assert_eq!(icon(1), (&b"a"[..], "pic"));
-        assert_eq!(icon(2), (&b"b"[..], "/p.png"));
-        assert_eq!(icon(3), (&b"c"[..], ""));
+        assert_eq!(lines[0].raw.as_deref(), Some(&b"\xff\t"[..]));
+        assert_eq!(lines[0].item.title, "\u{fffd}\t");
+        let icon = |index: usize| (&*lines[index].item.title, &*lines[index].item.icon);
+        assert_eq!(icon(1), ("a", "pic"));
+        assert_eq!(icon(2), ("b", "/p.png"));
+        assert_eq!(icon(3), ("c", ""));
+        assert!(lines[1..].iter().all(|line| line.raw.is_none()));
     }
 }
