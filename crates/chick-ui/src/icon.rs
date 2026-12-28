@@ -9,11 +9,11 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chick_common::{paths, theme::Color};
-use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, RgbaImage};
 use resvg::{tiny_skia, usvg};
 
 use crate::Image;
+use crate::resize::{View, resize};
 
 /// The largest scale to have enough pixels for.
 const LARGEST_SCALE: u32 = 3;
@@ -41,7 +41,7 @@ impl Picture {
         let mut pixels = if self.pixels.dimensions() == (width, height) {
             self.pixels.clone()
         } else {
-            image::imageops::resize(&self.pixels, width, height, FilterType::CatmullRom)
+            resized(&self.pixels, (width, height))
         };
         if self.symbolic {
             for pixel in pixels.pixels_mut() {
@@ -133,9 +133,25 @@ impl Loader {
         if pixels.width() <= largest && pixels.height() <= largest {
             return pixels;
         }
-        let image = DynamicImage::from(pixels);
-        image.resize(largest, largest, FilterType::Triangle).into()
+        let size = fit(pixels.dimensions(), largest as f32);
+        resized(&pixels, (size.0 as u32, size.1 as u32))
     }
+}
+
+/// `width` and `height` may not be zero.
+fn resized(image: &RgbaImage, (width, height): (u32, u32)) -> RgbaImage {
+    if image.is_empty() {
+        return RgbaImage::new(width, height);
+    }
+    let view = View {
+        pixels: image.as_raw(),
+        channels: 4,
+        width: image.width() as usize,
+        columns: 0..image.width() as usize,
+        rows: 0..image.height() as usize,
+    };
+    let pixels = resize(&view, (width as usize, height as usize));
+    RgbaImage::from_raw(width, height, pixels).unwrap_or_default()
 }
 
 /// Fits a picture into a square, keeping its shape. At least 1 on each side.
@@ -406,6 +422,7 @@ mod tests {
         };
         let image = RgbaImage::new(100, 50);
         assert_eq!(loader.shrink(image).dimensions(), (30, 15));
+        assert_eq!(resized(&RgbaImage::new(0, 3), (2, 2)).dimensions(), (2, 2));
         assert_eq!(fit((30, 15), 10.0), (10.0, 5.0));
         assert_eq!(fit((1000, 1), 10.0), (10.0, 1.0));
         assert_eq!(fit((5, 5), 10.0), (10.0, 10.0));

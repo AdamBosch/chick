@@ -6,7 +6,8 @@
 
 use std::f32::consts::PI;
 use std::ops::Range;
-use std::thread;
+
+use crate::rows;
 
 /// Weights are multiples of 1 / 2^14, so that 1.0 fits in an `i16`.
 const WEIGHT_BITS: u32 = 14;
@@ -18,8 +19,6 @@ const GROUP: usize = 4;
 /// Values added up together, so that they stay in the fastest cache. Whole
 /// pixels with 3 and with 4 bytes, and whole vectors.
 const BLOCK: usize = 1536;
-/// More hardly help, as memory is the limit then.
-const MAX_THREADS: usize = 4;
 
 /// The same weight for all values that are handled at once.
 type Weight = [i16; 8];
@@ -56,8 +55,8 @@ impl View<'_> {
 struct Filter {
     /// The first pixel for each pixel of the result.
     starts: Vec<usize>,
-    /// `taps` for each pixel of the result, Some at
-    /// the end may be zero, for pixels beyond the edge.
+    /// `taps` for each pixel of the result. Some at the end may be zero, for
+    /// pixels beyond the edge.
     weights: Vec<Weight>,
     /// A multiple of [`GROUP`].
     taps: usize,
@@ -69,35 +68,18 @@ pub fn resize(view: &View, (width, height): (usize, usize)) -> Vec<u8> {
     let down = Filter::new(view.rows.len(), height);
     let mut result = vec![0; width * height * 4];
 
-    let threads = thread::available_parallelism().map_or(1, usize::from);
-    let rows = height.div_ceil(threads.min(MAX_THREADS));
-    thread::scope(|scope| {
-        let mut bands = result.chunks_mut(rows * width * 4).enumerate();
-        let first = bands.next();
-        for (index, band) in bands {
-            let (across, down) = (&across, &down);
-            scope.spawn(move || resize_rows(view, across, down, index * rows, band));
-        }
-        if let Some((_, band)) = first {
-            resize_rows(view, &across, &down, 0, band);
-        }
-    });
-    result
-}
-
-/// Fills `band` with the rows of the result from `first` on.
-fn resize_rows(view: &View, across: &Filter, down: &Filter, first: usize, band: &mut [u8]) {
-    let columns = view.columns.len();
-    // One row at its old width. Opaque, unless there is alpha to replace that.
-    let mut between = vec![[255 << EXTRA_BITS; 4]; columns.max(across.taps)];
-    for (index, row) in band.chunks_exact_mut(across.starts.len() * 4).enumerate() {
-        let (start, weights) = down.at(first + index);
+    rows::for_each(&mut result, width * 4, |index, row| {
+        // One row at its old width. Opaque, unless there is alpha to replace that.
+        let columns = view.columns.len();
+        let mut between = vec![[255 << EXTRA_BITS; 4]; columns.max(across.taps)];
+        let (start, weights) = down.at(index);
         add_rows(view, start, weights, &mut between[..columns]);
         for (index, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (start, weights) = across.at(index);
             *pixel = add_pixels(&between[start..], weights);
         }
-    }
+    });
+    result
 }
 
 fn add_pixels(pixels: &[[i16; 4]], weights: &[Weight]) -> [u8; 4] {
@@ -224,7 +206,7 @@ fn lanczos(x: f32) -> f32 {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "icons", feature = "capture")))]
 mod tests {
     use super::*;
     use image::imageops::{self, FilterType};

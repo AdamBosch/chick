@@ -2,7 +2,6 @@
 
 mod config;
 mod picture;
-mod resize;
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -125,9 +124,9 @@ impl Picture {
         tracing::debug!("loaded {path} for {:?} pixels", key.size);
         // This also frees the image at its full size.
         let placed = picture::place(image, key.mode, key.size);
-        let (width, height) = placed.size;
+        let (width, height) = placed.pixels.dimensions();
         Some(Self {
-            image: Image::from_rgba(width, height, placed.pixels)?,
+            image: Image::from_rgba(width, height, placed.pixels.into_raw())?,
             position: placed.position,
         })
     }

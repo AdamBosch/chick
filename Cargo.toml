@@ -84,8 +84,6 @@ strip = true
 
 # What works on pixels and pictures. These loops are much slower with "s". Text is not here,
 # because it made no difference that could be measured.
-[profile.release.package.chick-paper]
-opt-level = 3
 [profile.release.package.chick-ui]
 opt-level = 3
 [profile.release.package.fdeflate]
