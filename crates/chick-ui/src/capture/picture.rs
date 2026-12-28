@@ -1,11 +1,11 @@
 //! Pixels: reading them from shared memory, turning them upright, and PNG.
 
-use image::ImageError;
-use image::error::{ParameterError, ParameterErrorKind};
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{ExtendedColorType, ImageEncoder, ImageError};
 use smithay_client_toolkit::reexports::client::protocol::wl_output::Transform;
 use smithay_client_toolkit::reexports::client::protocol::wl_shm::Format;
 
-use super::{png, rows};
+use crate::rows;
 
 /// Rows of RGBA pixels, not premultiplied.
 #[derive(Clone, PartialEq, Eq)]
@@ -211,12 +211,19 @@ impl Picture {
 
     /// Encodes it, without alpha if nothing is see-through.
     pub fn png(&self) -> Result<Vec<u8>, ImageError> {
+        let mut png = Vec::new();
+        // Better compression takes seconds for large screens.
+        let encoder =
+            PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive);
         let pixels = self.pixels.as_chunks::<4>().0;
-        if pixels.is_empty() {
-            let kind = ParameterErrorKind::DimensionMismatch;
-            return Err(ImageError::Parameter(ParameterError::from_kind(kind)));
+        if pixels.iter().all(|pixel| pixel[3] == 255) {
+            let opaque: Vec<u8> = pixels.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
+            encoder.write_image(&opaque, self.width, self.height, ExtendedColorType::Rgb8)?;
+        } else {
+            let color = ExtendedColorType::Rgba8;
+            encoder.write_image(&self.pixels, self.width, self.height, color)?;
         }
-        Ok(png::encode(pixels, self.width, self.height))
+        Ok(png)
     }
 }
 

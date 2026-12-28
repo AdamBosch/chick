@@ -51,7 +51,6 @@ chick-shot --window "$(chick-shot --list-windows | chick-launch --dmenu --only-m
 - Only one selection can be open. Another is refused, because it would capture the first one's overlay.
 - Only shared memory is used, not GPU buffers. Colours with 10 bits are reduced to 8.
 - The compositor has 5 seconds to send a picture. An output that is on the layout but sends nothing makes the whole capture fail.
-- The PNG encoder is our own, in `chick_ui::capture`. Threads compress bands of rows, and the only repetitions it looks for are runs of zeros. It is about three times as fast as the `png` crate at its fastest setting, and the files are 5 to 15% smaller.
 - There is no config file, because there is nothing to set. The overlay uses `theme.toml`.
 
 ## Testing

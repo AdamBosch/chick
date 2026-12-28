@@ -1,7 +1,5 @@
 //! Working on the rows of a picture with several threads.
 
-use std::ops::Range;
-use std::panic::resume_unwind;
 use std::thread;
 
 /// More hardly help, as memory is the limit then.
@@ -41,26 +39,4 @@ pub fn for_each(bytes: &mut [u8], row_length: usize, write: impl Fn(usize, &mut 
         }
         write_band(0, here);
     });
-}
-
-/// Calls `work` with bands of the rows, and returns the results from top to
-/// bottom. `row_length` is in bytes.
-pub fn bands<T: Send>(
-    rows: usize,
-    row_length: usize,
-    work: impl Fn(Range<usize>) -> T + Sync,
-) -> Vec<T> {
-    let band = rows.div_ceil(threads(rows * row_length)).max(1);
-    let work = &|first: usize| work(first..(first + band).min(rows));
-    thread::scope(|scope| {
-        let others = (band..rows).step_by(band);
-        let others: Vec<_> = others
-            .map(|first| scope.spawn(move || work(first)))
-            .collect();
-        let mut results = vec![work(0)];
-        for thread in others {
-            results.push(thread.join().unwrap_or_else(|panic| resume_unwind(panic)));
-        }
-        results
-    })
 }

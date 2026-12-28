@@ -6,9 +6,7 @@
 
 mod compose;
 mod picture;
-mod png;
 mod region;
-mod rows;
 
 use std::io;
 use std::os::fd::AsFd;

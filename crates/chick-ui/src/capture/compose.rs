@@ -2,7 +2,7 @@
 
 use super::picture::Picture;
 use super::region::Region;
-use super::rows;
+use crate::rows;
 
 /// What an output showed.
 pub struct Shot {
