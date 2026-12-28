@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware.
+**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware. The user tried the swipe with three fingers on 2026-12-28, and it works.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
@@ -72,6 +72,8 @@ With the mouse, which cannot be changed yet apart from `mod`:
 - `mod+right` resizes from the closest corner. Between tiles, the closest borders move.
 - Title bars and edges that programs draw themselves work too.
 
+On a touchpad, a swipe with three fingers to the left goes to the next workspace that has windows, and to the right to the previous one. Empty ones are skipped, unlike with `workspace next` and `previous`. `swipe_distance` in `[input.touchpad]` says how far the fingers have to go, and 0 turns it off.
+
 `move-to-workspace` leaves you where you are. With `follow_window = true` under `[workspaces]`, you go to the other workspace together with the window.
 
 Dialogs and windows with a fixed size float by themselves. `[[rules]]` in the config change how certain windows open.
@@ -82,7 +84,7 @@ X11 programs work if Xwayland is installed. It starts together with the composit
 
 Not there yet:
 - X11 programs are blurry on an output with a scale above 1.
-- Touchpad gestures, touchscreens and tablets do nothing. Outputs cannot be rotated.
+- Touchpad gestures other than the swipe with three fingers, touchscreens and tablets do nothing. Outputs cannot be rotated.
 - While the screen is locked, only `[locked_binds]` work, which can only run commands.
 - Pictures for other programs go through shared memory, not DMA-BUF. Pictures of windows leave out the pointer and menus, and a window on a hidden workspace does not draw anything new.
 - Outputs cannot be turned off (`wlr-output-power-management`), so `chick-idle` cannot either.
@@ -103,6 +105,7 @@ Not there yet:
 - A fullscreen or maximized window hides all others, which then stop drawing. Focusing or opening a tiled window ends it, because that one would be invisible. Floating windows that open or get the focus later show on top, so dialogs work.
 - Programs can ask for fullscreen, but not to be maximized: many do that at every start, which makes no sense with tiling. `wm_capabilities` tells them.
 - A floating window has the size it last drew, not the one it was asked for. That way the opposite edge stays still while resizing, and a terminal can round to whole characters.
+- A swipe on the touchpad (`input/swipe.rs`) changes the workspace once, as soon as the fingers went far enough, and then the usual animation runs. The picture does not follow the fingers: that would need the windows of two workspaces to be placed at once. The direction does not depend on `natural_scroll`, because the animation always goes along with the fingers. The exception is going around the ends, as with the keys.
 - Dragging is not a Smithay `PointerGrab`. `State::drag` is enough, and a lot shorter. Clients do not see the pointer meanwhile.
 - Hovering raises nothing. A click, a drag or a direction key does.
 
@@ -217,7 +220,7 @@ position = [1920, 0]
 
 What to check on hardware after changing this backend:
 1. A picture on both monitors, with the right modes and positions, and a visible cursor
-2. Keyboard, mouse, touchpad (tapping, scrolling) and caps lock
+2. Keyboard, mouse, touchpad (tapping, scrolling, swiping with three fingers) and caps lock
 3. `ctrl+alt+F1` and back, a few times, also with a video playing
 4. Unplugging HDMI and plugging it in again, also while another terminal is shown
 5. Closing the lid or suspending, and waking up

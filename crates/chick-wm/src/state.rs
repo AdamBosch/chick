@@ -40,6 +40,7 @@ use crate::input::binds::Binds;
 use crate::input::drag::Drag;
 use crate::input::focus::Focus;
 use crate::input::pressed::Pressed;
+use crate::input::swipe::Swipe;
 use crate::ipc::Ipc;
 use crate::layout::{
     Direction, Full, LayoutKind, Mode as WindowMode, Options, Place, Rect, Workspaces, confine,
@@ -116,6 +117,8 @@ pub struct State {
     pub seat: Seat<State>,
     pub pressed: Pressed,
     pub drag: Option<Drag>,
+    /// Three fingers on the touchpad, until they changed the workspace.
+    pub swipe: Option<Swipe>,
     /// The window under the pointer when it last moved.
     pub hovered: Option<Window>,
     /// The output the pointer was on when it last moved.
@@ -189,6 +192,7 @@ impl State {
             seat,
             pressed: Pressed::default(),
             drag: None,
+            swipe: None,
             hovered: None,
             cursor: CursorImageStatus::default_named(),
         })
