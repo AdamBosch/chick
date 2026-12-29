@@ -398,6 +398,7 @@ impl State {
             }
             Action::ToggleScratchpad(name) => self.toggle_scratchpad(name.as_deref())?,
             Action::MoveToScratchpad => self.move_to_scratchpad(),
+            Action::RestoreFromScratchpad => self.restore_from_scratchpad()?,
         }
         // The rest is about windows.
         self.clicked_layer = None;

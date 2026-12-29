@@ -36,6 +36,8 @@ pub enum Action {
     ToggleScratchpad(Option<String>),
     /// Hide the focused window in the scratchpad without a name.
     MoveToScratchpad,
+    /// Put a window from the scratchpad without a name back among the others.
+    RestoreFromScratchpad,
     /// Show all windows of the output at once, to choose one, or go back.
     ToggleOverview,
     /// Change how the current workspace places its windows.
@@ -139,6 +141,10 @@ impl Action {
             "move-to-scratchpad",
             "Hide the focused window in the scratchpad",
         ),
+        (
+            "restore-from-scratchpad",
+            "Put a window from the scratchpad back",
+        ),
         ("toggle-overview", "Show all windows, to choose one"),
         (
             "layout <name>|next|previous",
@@ -191,6 +197,7 @@ impl FromStr for Action {
             ("toggle-scratchpad", []) => Some(Self::ToggleScratchpad(None)),
             ("toggle-scratchpad", [name]) => Some(Self::ToggleScratchpad(Some((*name).into()))),
             ("move-to-scratchpad", []) => Some(Self::MoveToScratchpad),
+            ("restore-from-scratchpad", []) => Some(Self::RestoreFromScratchpad),
             ("toggle-overview", []) => Some(Self::ToggleOverview),
             ("layout", [to]) => Some(Self::Layout(match step(to) {
                 Some(step) => LayoutTarget::Step(step),
@@ -261,6 +268,7 @@ impl fmt::Display for Action {
             Self::ToggleScratchpad(None) => f.write_str("toggle-scratchpad"),
             Self::ToggleScratchpad(Some(name)) => write!(f, "toggle-scratchpad {name}"),
             Self::MoveToScratchpad => f.write_str("move-to-scratchpad"),
+            Self::RestoreFromScratchpad => f.write_str("restore-from-scratchpad"),
             Self::ToggleOverview => f.write_str("toggle-overview"),
             Self::Layout(to) => write!(f, "layout {to}"),
             Self::KeyboardLayout(to) => write!(f, "keyboard-layout {to}"),

@@ -143,6 +143,9 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("mod+shift+r", "reload"),
     ("mod+z", "toggle-scratchpad"),
     ("mod+shift+z", "move-to-scratchpad"),
+    // Minimizing is the same.
+    ("mod+shift+i", "move-to-scratchpad"),
+    ("mod+i", "restore-from-scratchpad"),
     ("mod+v", "toggle-floating"),
     ("mod+f", "toggle-maximized"),
     ("mod+shift+f", "toggle-fullscreen"),
@@ -156,6 +159,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("mod+shift+period", "move-to-output next"),
     // After `mod+Tab`, because in a window `mod` is `alt` as well.
     ("alt+Tab", "toggle-overview"),
+    ("alt+z", "toggle-scratchpad"),
 ];
 
 #[derive(Debug, Clone)]

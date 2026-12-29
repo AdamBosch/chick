@@ -56,11 +56,19 @@ pub(super) struct Float<W> {
     index: Option<usize>,
 }
 
-/// A window on the way to another workspace.
-pub(super) struct Taken<W> {
+/// A window on the way to another workspace, or to a scratchpad.
+#[derive(Debug, Clone)]
+pub struct Taken<W> {
     window: W,
     float: Option<Float<W>>,
     full: Option<Full>,
+}
+
+impl<W> Taken<W> {
+    /// Whether it becomes a tile.
+    pub fn is_tile(&self) -> bool {
+        self.float.is_none()
+    }
 }
 
 impl Rect {
@@ -232,7 +240,7 @@ impl<W: Clone + PartialEq> Workspace<W> {
         self.take_float(window).is_some()
     }
 
-    pub(super) fn take(&mut self, window: &W) -> Option<Taken<W>> {
+    pub fn take(&mut self, window: &W) -> Option<Taken<W>> {
         let full = match self.mode(window)? {
             Mode::Full(full) => Some(full),
             _ => None,
@@ -246,7 +254,7 @@ impl<W: Clone + PartialEq> Workspace<W> {
         })
     }
 
-    pub(super) fn put(&mut self, taken: Taken<W>, options: &Options) {
+    pub fn put(&mut self, taken: Taken<W>, options: &Options) {
         let Taken {
             window,
             float,
