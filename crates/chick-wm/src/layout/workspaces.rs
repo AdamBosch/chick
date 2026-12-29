@@ -4,7 +4,7 @@
 //! and one of those has the focus. Outputs are known by their name, because they
 //! come and go.
 
-use super::{LayoutKind, Options, Rect, Workspace};
+use super::{LayoutKind, Options, Rect, Taken, Workspace};
 
 #[derive(Debug, Clone)]
 pub struct Workspaces<W> {
@@ -416,6 +416,11 @@ impl<W: Clone + PartialEq> Workspaces<W> {
         let mut all = self.all.iter_mut();
         let entry = all.find(|entry| entry.has(window))?;
         Some(&mut entry.workspace)
+    }
+
+    /// Takes a window off its workspace, to put it on one later.
+    pub fn take(&mut self, window: &W) -> Option<Taken<W>> {
+        self.of_mut(window)?.take(window)
     }
 
     /// Returns whether the window was on one of them.

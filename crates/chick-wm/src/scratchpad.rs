@@ -3,7 +3,7 @@
 use chick_ipc::Action;
 use smithay::desktop::Window;
 
-use crate::layout::{Mode, Rect};
+use crate::layout::{Mode, Rect, Taken};
 use crate::screen::Placed;
 use crate::state::State;
 
@@ -15,14 +15,24 @@ pub struct Scratchpads<W> {
     pads: Vec<Pad<W>>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 struct Pad<W> {
     window: W,
     /// The one from the config, or the one without a name.
     name: Option<String>,
     /// What to give it when it is shown.
     size: Option<(i32, i32)>,
+    /// How it was before, if it was hidden once.
+    home: Option<Taken<W>>,
     hidden: bool,
+}
+
+/// A window that leaves its scratchpad.
+#[derive(Debug)]
+pub struct Restored<W> {
+    pub window: W,
+    pub home: Option<Taken<W>>,
+    pub hidden: bool,
 }
 
 /// What to do to toggle a scratchpad.
@@ -63,6 +73,7 @@ impl<W: Clone + PartialEq> Scratchpads<W> {
             window,
             name,
             size: None,
+            home: None,
             hidden: false,
         });
     }
@@ -71,16 +82,21 @@ impl<W: Clone + PartialEq> Scratchpads<W> {
         self.pads.retain(|pad| pad.window != *window);
     }
 
-    /// Hides a window, which gets this size when it is shown. It joins the
-    /// scratchpad without a name if it is in none.
-    pub fn hide(&mut self, window: W, size: Option<(i32, i32)>) {
+    /// Hides a window, which gets this size when it is shown, and becomes what it was
+    /// in `home` when it is restored. It joins the scratchpad without a name if it is
+    /// in none.
+    pub fn hide(&mut self, window: W, size: Option<(i32, i32)>, home: Option<Taken<W>>) {
         let index = self.pads.iter().position(|pad| pad.window == window);
-        let name = index.and_then(|index| self.pads.remove(index).name);
+        let old = index.map(|index| self.pads.remove(index));
+        let (name, before) = old.map_or((None, None), |pad| (pad.name, pad.home));
+        // A tile only floats because it is in a scratchpad.
+        let home = before.filter(Taken::is_tile).or(home);
         // At the end, so that each one gets its turn.
         self.pads.push(Pad {
             window,
             name,
             size,
+            home,
             hidden: true,
         });
     }
@@ -102,6 +118,25 @@ impl<W: Clone + PartialEq> Scratchpads<W> {
             }
             None => Toggle::Empty,
         }
+    }
+
+    /// Takes a window out of the scratchpad without a name: the one that is shown on
+    /// the current workspace, or else the one that was hidden last.
+    pub fn restore(&mut self, is_here: impl Fn(&W) -> bool) -> Option<Restored<W>> {
+        let find = |wanted: &dyn Fn(&Pad<W>) -> bool| {
+            let mut pads = self.pads.iter();
+            pads.rposition(|pad| pad.name.is_none() && wanted(pad))
+        };
+        let index = find(&|pad| !pad.hidden && is_here(&pad.window))
+            .or_else(|| find(&|pad| pad.hidden))
+            // Shown on another workspace.
+            .or_else(|| find(&|_| true))?;
+        let pad = self.pads.remove(index);
+        Some(Restored {
+            window: pad.window,
+            home: pad.home,
+            hidden: pad.hidden,
+        })
     }
 }
 
@@ -134,13 +169,39 @@ impl State {
         }
     }
 
+    /// Puts a window back among the others, on the current workspace.
+    pub fn restore_from_scratchpad(&mut self) -> Result<(), String> {
+        let workspace = self.workspaces.active();
+        let is_here = |window: &Window| workspace.mode(window).is_some();
+        let Some(restored) = self.scratchpads.restore(is_here) else {
+            return Err("the scratchpad has no windows".to_owned());
+        };
+        let Restored {
+            window,
+            home,
+            hidden,
+        } = restored;
+        // What is shown can have changed since it was hidden.
+        let now = self.workspaces.take(&window);
+        let floats = now.as_ref().is_some_and(|now| !now.is_tile());
+        let home = home.filter(|home| hidden || (floats && home.is_tile()));
+        if let Some(taken) = home.or(now) {
+            let workspace = self.workspaces.active_mut();
+            workspace.put(taken, &self.options);
+        }
+        if hidden {
+            self.opening.push(window);
+        }
+        Ok(())
+    }
+
     fn hide(&mut self, window: &Window) {
         self.close_slowly(window);
         // A tile gets a size of its own once it floats.
         let is_it = |placed: &&Placed| placed.window == *window && placed.mode == Mode::Floating;
         let size = self.placed().find(is_it).map(|p| (p.rect.w, p.rect.h));
-        self.workspaces.remove(window);
-        self.scratchpads.hide(window.clone(), size);
+        let home = self.workspaces.take(window);
+        self.scratchpads.hide(window.clone(), size, home);
     }
 
     fn show(&mut self, window: Window, size: Option<(i32, i32)>) {
@@ -162,17 +223,18 @@ fn large(area: Rect) -> (i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::{LayoutKind, Options, Workspace};
 
     #[test]
     fn unnamed_ones_take_turns() {
         let mut pads = Scratchpads::default();
         assert_eq!(pads.toggle(None, |_: &u32| true), Toggle::Empty);
-        pads.hide(1, Some((5, 5)));
-        pads.hide(2, None);
+        pads.hide(1, Some((5, 5)), None);
+        pads.hide(2, None, None);
         assert_eq!(pads.toggle(None, |_| true), Toggle::Show(1, Some((5, 5))));
         assert_eq!(pads.hidden().collect::<Vec<_>>(), [&2]);
         assert_eq!(pads.toggle(None, |_| true), Toggle::Hide(1));
-        pads.hide(1, None);
+        pads.hide(1, None, None);
         assert_eq!(pads.toggle(None, |_| true), Toggle::Show(2, None));
         pads.remove(&2);
         assert_eq!(pads.toggle(None, |_| true), Toggle::Show(1, None));
@@ -181,7 +243,7 @@ mod tests {
     #[test]
     fn comes_from_another_workspace() {
         let mut pads = Scratchpads::default();
-        pads.hide(1, None);
+        pads.hide(1, None, None);
         pads.add(2, None);
         assert_eq!(pads.toggle(None, |_| false), Toggle::Show(2, None));
     }
@@ -194,7 +256,60 @@ mod tests {
         assert_eq!(pads.toggle(None, |_| true), Toggle::Empty);
         assert_eq!(pads.toggle(Some("notes"), |_| true), Toggle::Hide(1));
         // Hiding does not change the name.
-        pads.hide(1, None);
+        pads.hide(1, None, None);
         assert_eq!(pads.toggle(Some("notes"), |_| true), Toggle::Show(1, None));
+    }
+
+    /// What a workspace gives for a window.
+    fn taken(window: u32, floating: bool) -> Taken<u32> {
+        let options = Options {
+            inner_gap: (0, 0),
+            outer_gap: (0, 0),
+            master_ratio: 0.5,
+            new_is_master: true,
+            column_width: 0.8,
+            peek: 0,
+        };
+        let mut workspace = Workspace::new(LayoutKind::Tile, &options);
+        match floating {
+            true => workspace.insert_floating_as(window, (5, 5), Rect::new(0, 0, 100, 100)),
+            false => workspace.insert(window, &options),
+        }
+        workspace.take(&window).unwrap()
+    }
+
+    #[test]
+    fn restores_the_one_that_is_shown_and_then_the_last() {
+        let mut pads = Scratchpads::default();
+        assert!(pads.restore(|_: &u32| true).is_none());
+        pads.add(9, Some("notes".to_owned()));
+        for window in 1..=3 {
+            pads.hide(window, None, Some(taken(window, false)));
+        }
+        assert_eq!(pads.toggle(None, |_| true), Toggle::Show(1, None));
+        let mut restore = |here| {
+            let restored = pads.restore(|_| here)?;
+            Some((restored.window, restored.hidden))
+        };
+        // One that is shown elsewhere has to wait.
+        assert_eq!(restore(false), Some((3, true)));
+        assert_eq!(restore(true), Some((1, false)));
+        assert_eq!(restore(true), Some((2, true)));
+        // Those with a name stay.
+        assert_eq!(restore(true), None);
+        assert!(!pads.is_empty("notes"));
+    }
+
+    #[test]
+    fn remembers_that_it_was_a_tile() {
+        for was_tile in [true, false] {
+            let mut pads = Scratchpads::default();
+            pads.hide(1, None, Some(taken(1, !was_tile)));
+            assert_eq!(pads.toggle(None, |_| true), Toggle::Show(1, None));
+            // It floats while it is shown.
+            pads.hide(1, None, Some(taken(1, true)));
+            let home = pads.restore(|_| true).unwrap().home.unwrap();
+            assert_eq!(home.is_tile(), was_tile);
+        }
     }
 }

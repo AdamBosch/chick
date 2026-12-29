@@ -14,7 +14,7 @@ use std::str::FromStr;
 
 use serde::Deserialize;
 
-pub use floating::{Full, Mode, Place};
+pub use floating::{Full, Mode, Place, Taken};
 pub use layers::{Request, Zone, arrange_layers};
 pub use overview::{arrange_overview, letter};
 pub use screens::{Available, ModeRequest, arrange_screens, choose_mode, confine};

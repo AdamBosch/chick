@@ -2,7 +2,7 @@
 
 Wayland compositor and window manager. Replaces: Hyprland, sway, mango.
 
-**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware. The user tried the swipe with three fingers on 2026-12-28, and it works. On the same day, frames, pointer motion and dragging were made cheaper. That was compared with the version before in a headless window, with one and two outputs, but not tried on hardware. The overview (`alt+Tab`) was added on 2026-12-28 as well, and only tested in a headless window, with one and two outputs.
+**Status:** all milestones are done, but nobody has used it for a full day yet. The user ran milestone 5 from a spare TTY on 2026-12-26 and reported that it works, without saying which points under "On real hardware" were tried. Everything after that was only tested in a window, and gamma control not at all. On the same day the user logged in through SDDM, and found that the pointer only moved when something else changed. That is fixed, but not yet confirmed on hardware. The user tried the swipe with three fingers on 2026-12-28, and it works. On the same day, frames, pointer motion and dragging were made cheaper. That was compared with the version before in a headless window, with one and two outputs, but not tried on hardware. The overview (`alt+Tab`) was added on 2026-12-28 as well, and only tested in a headless window, with one and two outputs. Restoring minimized windows (`mod+i`) was added on 2026-12-29, and only tested in a window with one output.
 
 ## Goal
 The compositor. It is the largest package by far, so plan on many chats: one milestone each. It does not depend on the other programs and they do not depend on it.
@@ -55,6 +55,8 @@ Built-in bindings. `mod` is `super`, or `alt` in a window, because the composito
 | `mod+shift+Tab` | `focus next` |
 | `mod+arrows` | `resize` |
 | `mod+shift+r` | `reload` |
+| `mod+shift+i`, `mod+i` | `move-to-scratchpad`, which minimizes a window, and `restore-from-scratchpad` |
+| `alt+z`, also if `mod` is something else | `toggle-scratchpad`, which shows a minimized window |
 | `mod+z`, `mod+shift+z` | `toggle-scratchpad`, `move-to-scratchpad` |
 | `mod+v` | `toggle-floating` |
 | `mod+f`, `mod+shift+f` | `toggle-maximized`, `toggle-fullscreen` |
@@ -89,6 +91,8 @@ On a touchpad, a swipe with three fingers to the left goes to the next workspace
 Dialogs and windows with a fixed size float by themselves. `[[rules]]` in the config change how certain windows open.
 
 Scratchpads hold windows that are hidden until they are needed. The one without a name takes any window with `move-to-scratchpad`, and shows them one at a time. Those with a name belong to a program, which `toggle-scratchpad NAME` also starts.
+
+A minimized window is one in the scratchpad without a name, as in mango. `toggle-scratchpad` shows it floating, and hides it again. `restore-from-scratchpad` puts it back for good, on the current workspace: the one that is shown there, or else the one that was minimized last. It tiles, floats or fills the screen as it did before. A tile goes where a new window would. Windows in scratchpads with a name are never restored.
 
 X11 programs work if Xwayland is installed. It starts together with the compositor, unless the config has `xwayland = false`. If it crashes, the X11 programs are gone, and `reload` starts it again.
 
@@ -157,7 +161,8 @@ Not there yet:
 - `autostart` only runs with `--session`, so that trying the compositor in a window does not start everything twice.
 - `--session` runs `dbus-update-activation-environment` and `systemctl`, which every desktop with systemd has, instead of adding a D-Bus library. Without them it only warns. `chick-session.target` starts the user services that wait for a desktop, as mango does.
 - `chick-portal` shares the screen and takes screenshots for other programs. Its files, with the `chick-portals.conf` that names it, are in `crates/chick-portal/data`.
-- A window in a scratchpad is on no workspace while it is hidden (`State::scratchpads`). When shown, it is a normal floating window, on whatever workspace has the focus.
+- A window in a scratchpad is on no workspace while it is hidden (`State::scratchpads`). When shown, it is a normal floating window, on whatever workspace has the focus. `Pad::home` is what it was before, for `restore-from-scratchpad`.
+- There is no separate state for minimized windows, because mango has none either: `minimized` there is what `move-to-scratchpad` is here. Requests of programs to be minimized are ignored, as by default in mango.
 - Rules only look at a window when it opens, so a title that changes later does nothing. Patterns only know `*`, which needs no library.
 
 - X11 windows have the same coordinates as everything else, so menus land in the right place on every output. Menus and tooltips (override-redirect) are on no workspace. They are in `X11::menus`, above all windows, and place themselves.
